@@ -4,8 +4,10 @@ import asyncio
 import json
 from dataclasses import asdict
 
+from src.driver_lap import LapOvertake
 from src.historical.interval import Interval
 from src.historical.lap import Lap
+from src.historical.overtake import Overtake
 from src.historical.position import Position
 from src.initial_state import LiveGrid
 from src.subscriber import Subscriber
@@ -31,7 +33,7 @@ def _grid() -> dict[int, LiveGrid]:
 
 
 def _subscriber(grid: dict[int, LiveGrid]) -> Subscriber:
-    return Subscriber("127.0.0.1", 1883, ["interval", "lap", "position"], grid)
+    return Subscriber("127.0.0.1", 1883, ["interval", "lap", "position", "overtake"], grid)
 
 
 def _lap(driver_number: int, lap_number: int) -> Lap:
@@ -131,6 +133,48 @@ def test_a_finished_lap_is_queued_and_a_sector_snapshot_is_not() -> None:
 
     subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
     assert subscriber.finished_laps.empty()
+
+
+def test_an_overtake_stays_on_the_lap_and_leaves_the_grid_unchanged() -> None:
+    """Attach a pass to the open lap without writing the timing tower or queueing it."""
+    grid = _grid()
+    subscriber = _subscriber(grid)
+    subscriber._update_live_grid("lap", json.dumps(asdict(_lap(1, 5))).encode())
+    before = grid[1]
+    subscriber._update_live_grid(
+        "overtake",
+        json.dumps(
+            asdict(
+                Overtake(
+                    date="2026-03-29T05:15:01+00:00",
+                    meeting_key=1,
+                    overtaken_driver_number=63,
+                    overtaking_driver_number=1,
+                    position=2,
+                    session_key=2,
+                )
+            )
+        ).encode(),
+    )
+    assert subscriber.finished_laps.empty()
+    assert grid[1] is before
+    assert grid[1] == LiveGrid(
+        driver_number=1,
+        driver_name="Max Verstappen",
+        position=2,
+        interval=0.4,
+        lap=5,
+    )
+    finished = _lap(1, 5)
+    finished.duration_sector_1 = 30.0
+    finished.duration_sector_2 = 40.0
+    finished.duration_sector_3 = 25.0
+    finished.lap_duration = 100.0
+    subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
+    queued = subscriber.finished_laps.get_nowait()
+    assert queued.overtakes == [LapOvertake(overtaken_driver_number=63, position=2)]
+    assert grid[1].position == 2
+    assert grid[1].interval == 0.4
 
 
 def test_unknown_driver_leaves_the_grid_unchanged() -> None:

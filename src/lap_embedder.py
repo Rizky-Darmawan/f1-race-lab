@@ -20,11 +20,16 @@ def lap_sentence(lap: DriverLap) -> str:
     text = (
         f"Lap {lap.lap_number}, driver {lap.driver_number}: "
         f"{sector(lap.sector_1)}, {sector(lap.sector_2)}, {sector(lap.sector_3)}, "
-        f"total {sector(lap.lap_time)}."
+        f"total {sector(lap.lap_time)}"
     )
     if lap.is_pit_out_lap:
-        return text[:-1] + ", pit out."
-    return text
+        text += ", pit out"
+    if lap.overtakes:
+        passes = ", ".join(
+            f"{item.overtaken_driver_number} for P{item.position}" for item in lap.overtakes
+        )
+        text += f", overtook {passes}"
+    return text + "."
 
 
 def embed_laps(sentences: list[str]) -> None:

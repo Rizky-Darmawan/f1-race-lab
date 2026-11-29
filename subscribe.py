@@ -8,7 +8,7 @@ from src.subscriber import Subscriber
 HOST = "127.0.0.1"
 PORT = 1883
 API_PORT = 8000
-TOPICS = ["interval", "lap", "position"]
+TOPICS = ["interval", "lap", "position", "overtake"]
 
 if __name__ == "__main__":
     live_grid = InitialState(SESSION_KEY, START).create()

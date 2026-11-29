@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from src.driver_lap import DriverLap
+from src.driver_lap import DriverLap, LapOvertake
 from src.lap_embedder import LapEmbedder, embed_laps, lap_sentence
 
 
@@ -103,4 +103,23 @@ def test_lap_sentence_includes_sectors_total_and_a_pit_out() -> None:
     assert lap_sentence(_lap(1)) == "Lap 5, driver 1: 30, 40, 25, total 100."
     assert (
         lap_sentence(_lap(44, pit_out=True)) == "Lap 5, driver 44: 30, 40, 25, total 100, pit out."
+    )
+
+
+def test_lap_sentence_appends_overtakes_in_arrival_order() -> None:
+    """Name each car this driver passed, and the place they moved into."""
+    with_passes = _lap(1)
+    with_passes.overtakes = [
+        LapOvertake(overtaken_driver_number=63, position=2),
+        LapOvertake(overtaken_driver_number=55, position=1),
+    ]
+    pit_out = _lap(44, pit_out=True)
+    pit_out.overtakes = [LapOvertake(overtaken_driver_number=63, position=2)]
+    assert (
+        lap_sentence(with_passes)
+        == "Lap 5, driver 1: 30, 40, 25, total 100, overtook 63 for P2, 55 for P1."
+    )
+    assert (
+        lap_sentence(pit_out)
+        == "Lap 5, driver 44: 30, 40, 25, total 100, pit out, overtook 63 for P2."
     )

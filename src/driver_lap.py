@@ -1,16 +1,26 @@
-"""Accumulate one driver's lap from the live sector snapshots."""
+"""Accumulate one driver's lap from the live sector snapshots and passes."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from src.historical.lap import Lap
+from src.historical.overtake import Overtake
+
+
+@dataclass(frozen=True)
+class LapOvertake:
+    """One pass this driver made while the lap was still open."""
+
+    overtaken_driver_number: int
+    position: int
 
 
 @dataclass
 class DriverLap:
-    """Sectors and lap time for one driver on one lap.
+    """Sectors, lap time, and passes for one driver on one lap.
 
     Sector fields stay empty until the snapshot that crossed that split.
     ``lap_time`` stays empty until the lap-complete snapshot.
+    ``overtakes`` collects passes made while this lap is still open.
     """
 
     driver_number: int
@@ -20,13 +30,16 @@ class DriverLap:
     sector_2: float | None = None
     sector_3: float | None = None
     lap_time: float | None = None
+    overtakes: list[LapOvertake] = field(default_factory=list)
 
 
 class DriverLapLog:
-    """Keep every driver's laps, filled in as each sector snapshot arrives."""
+    """Keep every driver's laps, filled in as each sector snapshot and pass arrives."""
 
     def __init__(self) -> None:
         self._laps: dict[tuple[int, int], DriverLap] = {}
+        self._open: dict[int, DriverLap] = {}
+        self._pending: dict[int, list[LapOvertake]] = {}
 
     def _duration(self, value: object) -> float | None:
         """Return a sector or lap duration, ignoring missing values and booleans."""
@@ -34,9 +47,36 @@ class DriverLapLog:
             return None
         return float(value)
 
+    def _remember_open(self, row: DriverLap) -> None:
+        """Track the lap this driver is still running."""
+        self._open[row.driver_number] = row
+
+    def _close(self, row: DriverLap) -> None:
+        """Drop the open-lap pointer once this row is the one that finished."""
+        if self._open.get(row.driver_number) is row:
+            del self._open[row.driver_number]
+
     def get(self, driver_number: int, lap_number: int) -> DriverLap | None:
         """Return the row for this driver and lap, if a snapshot has created it."""
         return self._laps.get((driver_number, lap_number))
+
+    def add_overtake(self, overtake: Overtake) -> None:
+        """Attach a pass to the overtaker's open lap.
+
+        A pass that arrives before that driver has an open lap waits, and is
+        flushed onto the next row created for them. A finished lap is left
+        unchanged.
+        """
+        record = LapOvertake(
+            overtaken_driver_number=overtake.overtaken_driver_number,
+            position=overtake.position,
+        )
+        row = self._open.get(overtake.overtaking_driver_number)
+        if row is None:
+            pending = self._pending.setdefault(overtake.overtaking_driver_number, [])
+            pending.append(record)
+            return
+        row.overtakes.append(record)
 
     def apply(self, lap: Lap) -> DriverLap | None:
         """Fold one snapshot into that driver's lap.
@@ -53,6 +93,8 @@ class DriverLapLog:
                 is_pit_out_lap=lap.is_pit_out_lap,
             )
             self._laps[key] = row
+            pending = self._pending.pop(lap.driver_number, [])
+            row.overtakes.extend(pending)
         sector_1 = self._duration(lap.duration_sector_1)
         sector_2 = self._duration(lap.duration_sector_2)
         sector_3 = self._duration(lap.duration_sector_3)
@@ -66,6 +108,8 @@ class DriverLapLog:
             return None
         lap_time = self._duration(lap.lap_duration)
         if lap_time is None:
+            self._remember_open(row)
             return None
         row.lap_time = lap_time
+        self._close(row)
         return row

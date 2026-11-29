@@ -10,20 +10,23 @@ from amqtt.mqtt.constants import QOS_0
 from src.driver_lap import DriverLap, DriverLapLog
 from src.historical.interval import Interval
 from src.historical.lap import Lap
+from src.historical.overtake import Overtake
 from src.historical.position import Position
 from src.initial_state import LiveGrid
 
 _CLIENT_ID = "f1-race-lab-subscriber"
 _INTERVAL_TOPIC = "interval"
 _LAP_TOPIC = "lap"
+_OVERTAKE_TOPIC = "overtake"
 _POSITION_TOPIC = "position"
 
 
 class Subscriber:
-    """Keep the live grid in step with interval, lap, and position messages.
+    """Keep the live grid in step with interval, lap, position, and overtake messages.
 
-    Each lap snapshot is also folded into a per-driver lap log. The snapshot
-    that finishes a lap is placed on ``finished_laps`` for a later batch task.
+    Each lap snapshot is also folded into a per-driver lap log. Passes from the
+    overtake topic are attached to that driver's open lap. The snapshot that
+    finishes a lap is placed on ``finished_laps`` for a later batch task.
     """
 
     def __init__(
@@ -72,6 +75,10 @@ class Subscriber:
             if row is not None:
                 row.position = position.position
             return position.date
+        if topic == _OVERTAKE_TOPIC:
+            overtake = Overtake(**json.loads(raw))
+            self._lap_log.add_overtake(overtake)
+            return overtake.date
         return ""
 
     def _format_live_grid(self, live_grid: dict[int, LiveGrid], at: str) -> dict[str, object]:

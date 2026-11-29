@@ -5,11 +5,13 @@ from dataclasses import asdict
 
 from src.historical.interval import Interval
 from src.historical.lap import Lap
+from src.historical.overtake import Overtake
 from src.historical.position import Position
 from src.simulation.mqtt_client import MqttClient
 
 _INTERVAL_TOPIC = "interval"
 _LAP_TOPIC = "lap"
+_OVERTAKE_TOPIC = "overtake"
 _POSITION_TOPIC = "position"
 
 
@@ -53,6 +55,27 @@ class LapPublisher:
             return
         for lap in laps:
             self._mqtt.publish(_LAP_TOPIC, json.dumps(asdict(lap)).encode())
+
+
+class OvertakePublisher:
+    """Publish overtakes keyed by their timestamp."""
+
+    def __init__(self, overtakes: list[Overtake], mqtt: MqttClient) -> None:
+        self._mqtt = mqtt
+        self._lookup = self._create_lookup(overtakes)
+
+    def _create_lookup(self, overtakes: list[Overtake]) -> dict[str, list[Overtake]]:
+        lookup: dict[str, list[Overtake]] = {}
+        for overtake in overtakes:
+            lookup.setdefault(overtake.date, []).append(overtake)
+        return lookup
+
+    def publish(self, iso_date: str) -> None:
+        overtakes = self._lookup.get(iso_date)
+        if overtakes is None:
+            return
+        for overtake in overtakes:
+            self._mqtt.publish(_OVERTAKE_TOPIC, json.dumps(asdict(overtake)).encode())
 
 
 class PositionPublisher:

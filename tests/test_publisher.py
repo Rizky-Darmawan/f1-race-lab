@@ -2,9 +2,15 @@
 
 from src.historical.interval import Interval
 from src.historical.lap import Lap
+from src.historical.overtake import Overtake
 from src.historical.position import Position
 from src.simulation.mqtt_client import MqttClient
-from src.simulation.publisher import IntervalPublisher, LapPublisher, PositionPublisher
+from src.simulation.publisher import (
+    IntervalPublisher,
+    LapPublisher,
+    OvertakePublisher,
+    PositionPublisher,
+)
 
 T0 = "2026-03-29T06:00:10+00:00"
 T1 = "2026-03-29T06:00:20+00:00"
@@ -47,6 +53,17 @@ def _position(date: str, driver_number: int, position: int) -> Position:
         date=date,
         driver_number=driver_number,
         meeting_key=1,
+        position=position,
+        session_key=2,
+    )
+
+
+def _overtake(date: str, driver_number: int, position: int) -> Overtake:
+    return Overtake(
+        date=date,
+        meeting_key=1,
+        overtaken_driver_number=63,
+        overtaking_driver_number=driver_number,
         position=position,
         session_key=2,
     )
@@ -103,4 +120,22 @@ def test_position_lookup_groups_rows_by_date() -> None:
 def test_position_lookup_is_empty_without_rows() -> None:
     """Return no timestamps when there are no position rows."""
     publisher = PositionPublisher([], MqttClient())
+    assert publisher._lookup == {}
+
+
+def test_overtake_lookup_groups_rows_by_date() -> None:
+    """Group overtakes under their date and keep input order."""
+    first = _overtake(T0, driver_number=1, position=1)
+    later = _overtake(T1, driver_number=81, position=3)
+    second = _overtake(T0, driver_number=44, position=2)
+    publisher = OvertakePublisher([first, later, second], MqttClient())
+    assert publisher._lookup == {
+        T0: [first, second],
+        T1: [later],
+    }
+
+
+def test_overtake_lookup_is_empty_without_rows() -> None:
+    """Return no timestamps when there are no overtake rows."""
+    publisher = OvertakePublisher([], MqttClient())
     assert publisher._lookup == {}
