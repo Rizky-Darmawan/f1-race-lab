@@ -56,6 +56,17 @@ class DriverLapLog:
         if self._open.get(row.driver_number) is row:
             del self._open[row.driver_number]
 
+    def _create_lap_row_and_flush_pending_overtakes(self, lap: Lap) -> DriverLap:
+        """Start this driver's lap and attach any passes that arrived early."""
+        row = DriverLap(
+            driver_number=lap.driver_number,
+            lap_number=lap.lap_number,
+            is_pit_out_lap=lap.is_pit_out_lap,
+        )
+        self._laps[(lap.driver_number, lap.lap_number)] = row
+        row.overtakes.extend(self._pending.pop(lap.driver_number, []))
+        return row
+
     def get(self, driver_number: int, lap_number: int) -> DriverLap | None:
         """Return the row for this driver and lap, if a snapshot has created it."""
         return self._laps.get((driver_number, lap_number))
@@ -87,14 +98,7 @@ class DriverLapLog:
         key = (lap.driver_number, lap.lap_number)
         row = self._laps.get(key)
         if row is None:
-            row = DriverLap(
-                driver_number=lap.driver_number,
-                lap_number=lap.lap_number,
-                is_pit_out_lap=lap.is_pit_out_lap,
-            )
-            self._laps[key] = row
-            pending = self._pending.pop(lap.driver_number, [])
-            row.overtakes.extend(pending)
+            row = self._create_lap_row_and_flush_pending_overtakes(lap)
         sector_1 = self._duration(lap.duration_sector_1)
         sector_2 = self._duration(lap.duration_sector_2)
         sector_3 = self._duration(lap.duration_sector_3)
