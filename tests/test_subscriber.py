@@ -105,6 +105,34 @@ def test_each_topic_updates_only_its_field_for_that_driver() -> None:
     )
 
 
+def test_a_finished_lap_is_queued_and_a_sector_snapshot_is_not() -> None:
+    """Record every lap snapshot, and hand only the finished lap to the batch queue."""
+    grid = _grid()
+    subscriber = _subscriber(grid)
+    subscriber._update_live_grid("lap", json.dumps(asdict(_lap(1, 5))).encode())
+    assert subscriber.finished_laps.empty()
+    open_lap = subscriber._lap_log.get(1, 5)
+    assert open_lap is not None
+    assert open_lap.lap_time is None
+
+    finished = _lap(1, 5)
+    finished.duration_sector_1 = 30.0
+    finished.duration_sector_2 = 40.0
+    finished.duration_sector_3 = 25.0
+    finished.lap_duration = 100.0
+    subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
+    queued = subscriber.finished_laps.get_nowait()
+    assert queued.driver_number == 1
+    assert queued.lap_number == 5
+    assert queued.sector_1 == 30.0
+    assert queued.lap_time == 100.0
+    assert subscriber.finished_laps.empty()
+    assert grid[1].lap == 5
+
+    subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
+    assert subscriber.finished_laps.empty()
+
+
 def test_unknown_driver_leaves_the_grid_unchanged() -> None:
     """A driver who is not already on the grid is not added."""
     grid = _grid()

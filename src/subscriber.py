@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from amqtt.client import MQTTClient
 from amqtt.mqtt.constants import QOS_0
 
+from src.driver_lap import DriverLap, DriverLapLog
 from src.historical.interval import Interval
 from src.historical.lap import Lap
 from src.historical.position import Position
@@ -19,7 +20,11 @@ _POSITION_TOPIC = "position"
 
 
 class Subscriber:
-    """Keep the live grid in step with interval, lap, and position messages."""
+    """Keep the live grid in step with interval, lap, and position messages.
+
+    Each lap snapshot is also folded into a per-driver lap log. The snapshot
+    that finishes a lap is placed on ``finished_laps`` for a later batch task.
+    """
 
     def __init__(
         self,
@@ -31,8 +36,15 @@ class Subscriber:
         self._uri = f"mqtt://{host}:{port}"
         self._topics = topics
         self._live_grid = live_grid
+        self._lap_log = DriverLapLog()
+        self._finished_laps: asyncio.Queue[DriverLap] = asyncio.Queue()
         self._latest: dict[str, object] | None = None
         self._clients: list[asyncio.Queue[dict[str, object]]] = []
+
+    @property
+    def finished_laps(self) -> asyncio.Queue[DriverLap]:
+        """Completed laps waiting for the batch processor."""
+        return self._finished_laps
 
     def _update_live_grid(self, topic: str, raw: bytes | bytearray) -> str:
         """Write the field this topic owns onto the driver named in the payload.
@@ -50,6 +62,9 @@ class Subscriber:
             row = self._live_grid.get(lap.driver_number)
             if row is not None:
                 row.lap = lap.lap_number
+            finished = self._lap_log.apply(lap)
+            if finished is not None:
+                self._finished_laps.put_nowait(finished)
             return lap.date_start
         if topic == _POSITION_TOPIC:
             position = Position(**json.loads(raw))

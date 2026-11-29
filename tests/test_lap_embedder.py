@@ -1,0 +1,106 @@
+"""Tests for batching finished laps and handing each batch to the embedder."""
+
+import asyncio
+
+import pytest
+
+from src.driver_lap import DriverLap
+from src.lap_embedder import LapEmbedder, embed_laps, lap_sentence
+
+
+def _lap(driver_number: int, lap_number: int = 5, pit_out: bool = False) -> DriverLap:
+    return DriverLap(
+        driver_number=driver_number,
+        lap_number=lap_number,
+        is_pit_out_lap=pit_out,
+        sector_1=30.0,
+        sector_2=40.0,
+        sector_3=25.0,
+        lap_time=100.0,
+    )
+
+
+async def _wait_until(ready: list[list[str]], timeout: float) -> None:
+    started = asyncio.get_running_loop().time()
+    while not ready:
+        if asyncio.get_running_loop().time() - started > timeout:
+            raise AssertionError("embedder did not flush a batch in time")
+        await asyncio.sleep(0.01)
+
+
+async def _one_lap_waits_for_the_window() -> None:
+    finished: asyncio.Queue[DriverLap] = asyncio.Queue()
+    embedded: list[list[str]] = []
+    embedder = LapEmbedder(finished, embed=embedded.append, batch_window=0.15)
+    task = asyncio.create_task(embedder.run())
+    finished.put_nowait(_lap(1))
+    await asyncio.sleep(0.05)
+    assert embedded == []
+    await _wait_until(embedded, timeout=0.5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert embedded == [[lap_sentence(_lap(1))]]
+
+
+async def _eight_laps_flush_before_the_window() -> None:
+    finished: asyncio.Queue[DriverLap] = asyncio.Queue()
+    embedded: list[list[str]] = []
+    embedder = LapEmbedder(finished, embed=embedded.append, batch_size=8, batch_window=30)
+    task = asyncio.create_task(embedder.run())
+    for driver_number in range(1, 9):
+        finished.put_nowait(_lap(driver_number))
+    started = asyncio.get_running_loop().time()
+    await _wait_until(embedded, timeout=1)
+    elapsed = asyncio.get_running_loop().time() - started
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert elapsed < 2
+    assert embedded == [[lap_sentence(_lap(driver_number)) for driver_number in range(1, 9)]]
+
+
+async def _two_laps_in_one_window_share_a_batch() -> None:
+    finished: asyncio.Queue[DriverLap] = asyncio.Queue()
+    embedded: list[list[str]] = []
+    embedder = LapEmbedder(finished, embed=embedded.append, batch_size=8, batch_window=0.1)
+    task = asyncio.create_task(embedder.run())
+    finished.put_nowait(_lap(1))
+    finished.put_nowait(_lap(44, pit_out=True))
+    await _wait_until(embedded, timeout=0.5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert embedded == [[lap_sentence(_lap(1)), lap_sentence(_lap(44, pit_out=True))]]
+
+
+def test_a_single_lap_is_embedded_when_the_window_closes() -> None:
+    """Hold one finished lap until the batch window passes."""
+    asyncio.run(_one_lap_waits_for_the_window())
+
+
+def test_a_full_batch_is_embedded_without_waiting_out_the_window() -> None:
+    """Embed as soon as eight laps are waiting."""
+    asyncio.run(_eight_laps_flush_before_the_window())
+
+
+def test_laps_that_finish_together_share_one_batch() -> None:
+    """Two cars finishing inside the window are one embedding call."""
+    asyncio.run(_two_laps_in_one_window_share_a_batch())
+
+
+def test_embed_laps_prints_the_batch(capsys: pytest.CaptureFixture[str]) -> None:
+    """The stand-in model prints the batch instead of encoding it."""
+    sentence = lap_sentence(_lap(1, pit_out=True))
+    embed_laps([sentence])
+    printed = capsys.readouterr().out
+    assert "embed batch (1)" in printed
+    assert sentence in printed
+
+
+def test_lap_sentence_includes_sectors_total_and_a_pit_out() -> None:
+    """Build the one line the embedder stores for a finished lap."""
+    assert lap_sentence(_lap(1)) == "Lap 5, driver 1: 30, 40, 25, total 100."
+    assert (
+        lap_sentence(_lap(44, pit_out=True)) == "Lap 5, driver 44: 30, 40, 25, total 100, pit out."
+    )

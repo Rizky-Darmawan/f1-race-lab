@@ -7,23 +7,32 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.sse import EventSourceResponse
 
+from src.lap_embedder import LapEmbedder
 from src.subscriber import Subscriber
 
 
 def create_app(subscriber: Subscriber) -> FastAPI:
-    """Stream one shared MQTT listener to every client on `/timing`."""
+    """Stream one shared MQTT listener to every client on `/timing`.
+
+    A second task embeds finished laps. Until a model is wired in, that task
+    prints each batch.
+    """
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        task = asyncio.create_task(subscriber.listen())
+        embedder = LapEmbedder(subscriber.finished_laps)
+        listen_task = asyncio.create_task(subscriber.listen())
+        embed_task = asyncio.create_task(embedder.run())
         try:
             yield
         finally:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+            listen_task.cancel()
+            embed_task.cancel()
+            for task in (listen_task, embed_task):
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
     app = FastAPI(lifespan=lifespan)
 
