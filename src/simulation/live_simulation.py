@@ -46,29 +46,40 @@ class LiveSimulation:
         self._lap_publisher = LapPublisher(payload.laps, mqtt)
         self._position_publisher = PositionPublisher(payload.positions, mqtt)
 
-    def _schedule(self, start: datetime) -> list[tuple[datetime, str]]:
+    def _use_utc_on_missing_timezone(self, date: datetime) -> datetime:
+        return date if date.tzinfo is not None else date.replace(tzinfo=UTC)
+
+    def _collect_timestamps_str_from_payload(self) -> set[str]:
+        timestamps = {row.date for row in self._payload.intervals}
+        timestamps.update(row.date for row in self._payload.overtakes)
+        timestamps.update(row.date for row in self._payload.pits)
+        timestamps.update(row.date_start for row in self._payload.laps)
+        timestamps.update(row.date for row in self._payload.positions)
+        return timestamps
+
+    def _generate_datetime_for_each_timestamps_str(
+        self,
+        start: datetime,
+        collected_timestamps: set[str],
+    ) -> list[tuple[datetime, str]]:
         """Return timestamps after `start`, earliest first.
 
         A time shared by several feeds is listed once. Rows at `start` are
         already in the initial grid, so they are left out.
         """
-        stamps = {row.date for row in self._payload.intervals}
-        stamps.update(row.date for row in self._payload.overtakes)
-        stamps.update(row.date for row in self._payload.pits)
-        stamps.update(row.date_start for row in self._payload.laps)
-        stamps.update(row.date for row in self._payload.positions)
-        upcoming: list[tuple[datetime, str]] = []
-        for stamp in stamps:
-            when = datetime.fromisoformat(stamp)
+        utc_handled_start = self._use_utc_on_missing_timezone(start)
+        datetime_str_pair: list[tuple[datetime, str]] = []
+        for timestamp in collected_timestamps:
+            when = datetime.fromisoformat(timestamp)
             if when.tzinfo is None:
                 when = when.replace(tzinfo=UTC)
-            if when <= start:
+            if when <= utc_handled_start:
                 continue
-            upcoming.append((when, stamp))
-        upcoming.sort(key=lambda item: item[0])
-        return upcoming
+            datetime_str_pair.append((when, timestamp))
+        datetime_str_pair.sort(key=lambda item: item[0])
+        return datetime_str_pair
 
-    def _publish_all(self, iso_date: str) -> None:
+    def _publish_all_filtered_by_timestamps(self, iso_date: str) -> None:
         self._interval_publisher.publish(iso_date)
         self._overtake_publisher.publish(iso_date)
         self._pit_publisher.publish(iso_date)
@@ -76,36 +87,51 @@ class LiveSimulation:
         self._position_publisher.publish(iso_date)
         self._lap_publisher.publish(iso_date)
 
-    def _session(self, start: datetime, speed: float) -> None:
+    def _loop_publish_by_timestamps_schedule(
+        self,
+        start: datetime,
+        datetime_str_timestamps_pair: list[tuple[datetime, str]],
+        speed: float = 1,
+    ) -> None:
+        origin = self._use_utc_on_missing_timezone(start)
+        wall_origin = time.perf_counter()
+        for when, stamp in datetime_str_timestamps_pair:
+            race_elapsed = (when - origin).total_seconds() / speed
+            remaining = race_elapsed - (time.perf_counter() - wall_origin)
+            if remaining > 0:
+                time.sleep(remaining)
+            self._publish_all_filtered_by_timestamps(stamp)
+
+    def _validate_speed_input(self, speed: float) -> None:
+        if speed <= 0:
+            raise ValueError("speed must be greater than 0")
+
+    def _run_clock(self, start: datetime, speed: float = 1) -> None:
+        """Replay messages after `start` at `speed` times race time.
+
+        A speed of 1 keeps the wall clock in step with the race. A speed of 2
+        publishes twice as fast.
+        """
+        self._validate_speed_input(speed)
+        collected_timestamps = self._collect_timestamps_str_from_payload()
+        datetime_str_timestamps_pair = self._generate_datetime_for_each_timestamps_str(
+            start,
+            collected_timestamps,
+        )
+        print(f"Publisher started at {speed:g}x..")
+        self._loop_publish_by_timestamps_schedule(start, datetime_str_timestamps_pair, speed)
+
+    def _connect_to_mqtt_broker(self, start: datetime, speed: float) -> None:
         """Connect, replay, and disconnect."""
         self._mqtt.connect()
         try:
-            self.run_clock(start, speed)
+            self._run_clock(start, speed)
         finally:
             self._mqtt.disconnect()
 
     def run(self, start: datetime, speed: float = 1) -> None:
         """Replay messages after `start` until interrupted."""
         try:
-            self._session(start, speed)
+            self._connect_to_mqtt_broker(start, speed)
         except KeyboardInterrupt:
             return
-
-    def run_clock(self, start: datetime, speed: float = 1) -> None:
-        """Replay messages after `start` at `speed` times race time.
-
-        A speed of 1 keeps the wall clock in step with the race. A speed of 2
-        publishes twice as fast.
-        """
-        if speed <= 0:
-            raise ValueError("speed must be greater than 0")
-        origin = start if start.tzinfo is not None else start.replace(tzinfo=UTC)
-        schedule = self._schedule(origin)
-        wall_origin = time.perf_counter()
-        print(f"Publisher started at {speed:g}x..")
-        for when, stamp in schedule:
-            race_elapsed = (when - origin).total_seconds() / speed
-            remaining = race_elapsed - (time.perf_counter() - wall_origin)
-            if remaining > 0:
-                time.sleep(remaining)
-            self._publish_all(stamp)

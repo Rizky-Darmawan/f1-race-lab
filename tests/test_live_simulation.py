@@ -195,7 +195,12 @@ def _interval_body(date: str, driver_number: int = 1) -> dict[str, object]:
     return _body(_interval(date, driver_number))
 
 
-def test_schedule_merges_feeds_in_time_order() -> None:
+def _upcoming(simulation: LiveSimulation, start: datetime) -> list[tuple[datetime, str]]:
+    collected = simulation._collect_timestamps_str_from_payload()
+    return simulation._generate_datetime_for_each_timestamps_str(start, collected)
+
+
+def test_generate_datetime_for_each_timestamps_str_merges_feeds_in_time_order() -> None:
     """Merge interval, overtake, pit, lap, and position timestamps into one list, earliest first."""
     simulation, _mqtt = _simulation(
         _payload(
@@ -206,7 +211,7 @@ def test_schedule_merges_feeds_in_time_order() -> None:
             pits=[_pit(PLUS_25)],
         )
     )
-    assert simulation._schedule(ORIGIN) == [
+    assert _upcoming(simulation, ORIGIN) == [
         (datetime(2026, 3, 29, 6, 0, 10, tzinfo=UTC), PLUS_10),
         (datetime(2026, 3, 29, 6, 0, 15, tzinfo=UTC), PLUS_15),
         (datetime(2026, 3, 29, 6, 0, 20, tzinfo=UTC), PLUS_20),
@@ -215,7 +220,7 @@ def test_schedule_merges_feeds_in_time_order() -> None:
     ]
 
 
-def test_schedule_lists_a_shared_timestamp_once() -> None:
+def test_generate_datetime_for_each_timestamps_str_lists_a_shared_timestamp_once() -> None:
     """List a timestamp shared by several feeds once."""
     simulation, _mqtt = _simulation(
         _payload(
@@ -224,10 +229,10 @@ def test_schedule_lists_a_shared_timestamp_once() -> None:
             positions=[_position(PLUS_10)],
         )
     )
-    assert [stamp for _when, stamp in simulation._schedule(ORIGIN)] == [PLUS_10, PLUS_30]
+    assert [stamp for _when, stamp in _upcoming(simulation, ORIGIN)] == [PLUS_10, PLUS_30]
 
 
-def test_schedule_omits_rows_at_or_before_start() -> None:
+def test_generate_datetime_for_each_timestamps_str_omits_rows_at_or_before_start() -> None:
     """Leave out rows at the start and earlier."""
     simulation, _mqtt = _simulation(
         _payload(
@@ -236,30 +241,30 @@ def test_schedule_omits_rows_at_or_before_start() -> None:
             positions=[_position(BEFORE)],
         )
     )
-    assert [stamp for _when, stamp in simulation._schedule(ORIGIN)] == [PLUS_10]
+    assert [stamp for _when, stamp in _upcoming(simulation, ORIGIN)] == [PLUS_10]
 
 
-def test_schedule_treats_naive_stamp_as_utc() -> None:
+def test_generate_datetime_for_each_timestamps_str_treats_naive_stamp_as_utc() -> None:
     """Treat a naive ISO stamp as UTC."""
     stamp = "2026-03-29T06:00:10"
     simulation, _mqtt = _simulation(_payload(intervals=[_interval(stamp)]))
-    assert simulation._schedule(ORIGIN) == [
+    assert _upcoming(simulation, ORIGIN) == [
         (datetime(2026, 3, 29, 6, 0, 10, tzinfo=UTC), stamp),
     ]
 
 
-def test_schedule_keeps_an_aware_stamp() -> None:
+def test_generate_datetime_for_each_timestamps_str_keeps_an_aware_stamp() -> None:
     """Keep an aware stamp's original text and instant."""
     simulation, _mqtt = _simulation(_payload(intervals=[_interval(OFFSET_PLUS_10)]))
-    assert simulation._schedule(ORIGIN) == [
+    assert _upcoming(simulation, ORIGIN) == [
         (datetime(2026, 3, 29, 6, 0, 10, tzinfo=UTC), OFFSET_PLUS_10),
     ]
 
 
-def test_schedule_is_empty_when_nothing_is_upcoming() -> None:
+def test_generate_datetime_for_each_timestamps_str_is_empty_when_nothing_is_upcoming() -> None:
     """Return no timestamps when the payload is empty or every row is already due."""
     empty, _mqtt = _simulation(HistoricalPayload([], [], [], [], [], []))
-    assert empty._schedule(ORIGIN) == []
+    assert _upcoming(empty, ORIGIN) == []
     finished, _mqtt = _simulation(
         _payload(
             intervals=[_interval(AT_START)],
@@ -267,7 +272,7 @@ def test_schedule_is_empty_when_nothing_is_upcoming() -> None:
             positions=[_position(AT_START)],
         )
     )
-    assert finished._schedule(ORIGIN) == []
+    assert _upcoming(finished, ORIGIN) == []
 
 
 @pytest.mark.parametrize("speed", [0, -1])
@@ -280,7 +285,7 @@ def test_run_clock_rejects_non_positive_speed(
     _use_clock(monkeypatch, clock)
     simulation, mqtt = _simulation(_payload(intervals=[_interval(PLUS_10)]))
     with pytest.raises(ValueError, match="speed must be greater than 0"):
-        simulation.run_clock(ORIGIN, speed)
+        simulation._run_clock(ORIGIN, speed)
     _assert_session_untouched(mqtt)
     assert mqtt.published == []
     assert clock.sleeps == []
@@ -293,7 +298,7 @@ def test_run_clock_treats_naive_start_as_utc(monkeypatch: pytest.MonkeyPatch) ->
     simulation, mqtt = _simulation(
         _payload(intervals=[_interval(AT_START), _interval(PLUS_10, driver_number=44)])
     )
-    simulation.run_clock(datetime(2026, 3, 29, 6, 0, 0), 1)
+    simulation._run_clock(datetime(2026, 3, 29, 6, 0, 0), 1)
     _assert_session_untouched(mqtt)
     assert clock.sleeps == [10.0]
     assert _messages(mqtt) == [("interval", _interval_body(PLUS_10, driver_number=44))]
@@ -309,7 +314,7 @@ def test_run_clock_propagates_keyboard_interrupt(
         _payload(intervals=[_interval(PLUS_10), _interval(PLUS_30, driver_number=44)])
     )
     with pytest.raises(KeyboardInterrupt):
-        simulation.run_clock(ORIGIN, 1)
+        simulation._run_clock(ORIGIN, 1)
     _assert_session_untouched(mqtt)
     assert clock.sleeps == [10.0, 20.0]
     assert _messages(mqtt) == [("interval", _interval_body(PLUS_10))]
@@ -324,7 +329,7 @@ def test_run_clock_publishes_an_overtake_before_the_lap(
     overtake = _overtake(PLUS_10)
     lap = _lap(PLUS_10)
     simulation, mqtt = _simulation(_payload(laps=[lap], overtakes=[overtake]))
-    simulation.run_clock(ORIGIN, 1)
+    simulation._run_clock(ORIGIN, 1)
     _assert_session_untouched(mqtt)
     assert _messages(mqtt) == [
         ("overtake", _body(overtake)),
@@ -342,7 +347,7 @@ def test_run_clock_publishes_a_pit_and_stint_before_the_lap(
     stint = _stint()
     lap = _lap(PLUS_10)
     simulation, mqtt = _simulation(_payload(laps=[lap], pits=[pit], stints=[stint]))
-    simulation.run_clock(ORIGIN, 1)
+    simulation._run_clock(ORIGIN, 1)
     _assert_session_untouched(mqtt)
     stint_body = _body(stint)
     stint_body["date"] = PLUS_10
@@ -369,7 +374,7 @@ def test_run_clock_publishes_each_stamp_in_feed_order(monkeypatch: pytest.Monkey
             positions=[position],
         )
     )
-    simulation.run_clock(ORIGIN, 1)
+    simulation._run_clock(ORIGIN, 1)
     _assert_session_untouched(mqtt)
     assert _messages(mqtt) == [
         ("interval", _body(first_interval)),
@@ -385,7 +390,7 @@ def test_run_clock_skips_a_feed_with_no_row(monkeypatch: pytest.MonkeyPatch) -> 
     clock = _Clock()
     _use_clock(monkeypatch, clock)
     simulation, mqtt = _simulation(_payload(intervals=[_interval(PLUS_10)]))
-    simulation.run_clock(ORIGIN, 1)
+    simulation._run_clock(ORIGIN, 1)
     _assert_session_untouched(mqtt)
     assert [topic for topic, _payload in mqtt.published] == ["interval"]
 
@@ -408,7 +413,7 @@ def test_run_clock_waits_race_gap_divided_by_speed(
     simulation, mqtt = _simulation(
         _payload(intervals=[_interval(PLUS_30), _interval(PLUS_10, driver_number=44)])
     )
-    simulation.run_clock(ORIGIN, speed)
+    simulation._run_clock(ORIGIN, speed)
     _assert_session_untouched(mqtt)
     assert clock.sleeps == expected_sleeps
 
@@ -422,7 +427,7 @@ def test_run_clock_publishes_a_due_stamp_without_sleeping(
     clock = _Clock(readings=[0.0, elapsed])
     _use_clock(monkeypatch, clock)
     simulation, mqtt = _simulation(_payload(intervals=[_interval(PLUS_10)]))
-    simulation.run_clock(ORIGIN, 1)
+    simulation._run_clock(ORIGIN, 1)
     _assert_session_untouched(mqtt)
     assert clock.sleeps == []
     assert _messages(mqtt) == [("interval", _interval_body(PLUS_10))]
@@ -433,7 +438,7 @@ def test_run_clock_empty_schedule_does_not_connect(monkeypatch: pytest.MonkeyPat
     clock = _Clock()
     _use_clock(monkeypatch, clock)
     simulation, mqtt = _simulation(HistoricalPayload([], [], [], [], [], []))
-    simulation.run_clock(ORIGIN, 1)
+    simulation._run_clock(ORIGIN, 1)
     _assert_session_untouched(mqtt)
     assert mqtt.published == []
     assert clock.sleeps == []
