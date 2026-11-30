@@ -9,7 +9,9 @@ import pytest
 from src.historical.interval import Interval
 from src.historical.lap import Lap
 from src.historical.overtake import Overtake
+from src.historical.pit import Pit
 from src.historical.position import Position
+from src.historical.stint import Stint
 from src.simulation.live_simulation import HistoricalPayload, LiveSimulation
 from src.simulation.mqtt_client import MqttClient
 
@@ -19,6 +21,7 @@ AT_START = "2026-03-29T06:00:00+00:00"
 PLUS_10 = "2026-03-29T06:00:10+00:00"
 PLUS_15 = "2026-03-29T06:00:15+00:00"
 PLUS_20 = "2026-03-29T06:00:20+00:00"
+PLUS_25 = "2026-03-29T06:00:25+00:00"
 PLUS_30 = "2026-03-29T06:00:30+00:00"
 OFFSET_PLUS_10 = "2026-03-29T07:00:10+01:00"
 OFFSET_PLUS_20 = "2026-03-29T07:00:20+01:00"
@@ -121,17 +124,47 @@ def _overtake(date: str, driver_number: int = 1) -> Overtake:
     )
 
 
+def _pit(date: str, driver_number: int = 1) -> Pit:
+    return Pit(
+        date=date,
+        driver_number=driver_number,
+        lane_duration=21.4,
+        lap_number=3,
+        meeting_key=1,
+        pit_duration=24.1,
+        session_key=2,
+        stop_duration=2.3,
+    )
+
+
+def _stint(driver_number: int = 1) -> Stint:
+    return Stint(
+        compound="SOFT",
+        driver_number=driver_number,
+        lap_end=3,
+        lap_start=1,
+        meeting_key=1,
+        session_key=2,
+        stint_number=2,
+        tyre_age_at_start=6,
+    )
+
+
 def _payload(
     intervals: list[Interval] | None = None,
     laps: list[Lap] | None = None,
     positions: list[Position] | None = None,
     overtakes: list[Overtake] | None = None,
+    pits: list[Pit] | None = None,
+    stints: list[Stint] | None = None,
 ) -> HistoricalPayload:
     return HistoricalPayload(
         intervals=intervals or [],
         laps=laps or [],
         positions=positions or [],
         overtakes=overtakes or [],
+        pits=pits or [],
+        stints=stints or [],
     )
 
 
@@ -154,7 +187,7 @@ def _assert_session_untouched(mqtt: _RecordingMqtt) -> None:
     assert mqtt.disconnects == 0
 
 
-def _body(row: Interval | Lap | Position | Overtake) -> dict[str, object]:
+def _body(row: Interval | Lap | Position | Overtake | Pit | Stint) -> dict[str, object]:
     return asdict(row)
 
 
@@ -163,19 +196,21 @@ def _interval_body(date: str, driver_number: int = 1) -> dict[str, object]:
 
 
 def test_schedule_merges_feeds_in_time_order() -> None:
-    """Merge interval, overtake, lap, and position timestamps into one list, earliest first."""
+    """Merge interval, overtake, pit, lap, and position timestamps into one list, earliest first."""
     simulation, _mqtt = _simulation(
         _payload(
             intervals=[_interval(PLUS_30)],
             laps=[_lap(PLUS_10)],
             positions=[_position(PLUS_20)],
             overtakes=[_overtake(PLUS_15)],
+            pits=[_pit(PLUS_25)],
         )
     )
     assert simulation._schedule(ORIGIN) == [
         (datetime(2026, 3, 29, 6, 0, 10, tzinfo=UTC), PLUS_10),
         (datetime(2026, 3, 29, 6, 0, 15, tzinfo=UTC), PLUS_15),
         (datetime(2026, 3, 29, 6, 0, 20, tzinfo=UTC), PLUS_20),
+        (datetime(2026, 3, 29, 6, 0, 25, tzinfo=UTC), PLUS_25),
         (datetime(2026, 3, 29, 6, 0, 30, tzinfo=UTC), PLUS_30),
     ]
 
@@ -223,7 +258,7 @@ def test_schedule_keeps_an_aware_stamp() -> None:
 
 def test_schedule_is_empty_when_nothing_is_upcoming() -> None:
     """Return no timestamps when the payload is empty or every row is already due."""
-    empty, _mqtt = _simulation(HistoricalPayload([], [], [], []))
+    empty, _mqtt = _simulation(HistoricalPayload([], [], [], [], [], []))
     assert empty._schedule(ORIGIN) == []
     finished, _mqtt = _simulation(
         _payload(
@@ -297,8 +332,29 @@ def test_run_clock_publishes_an_overtake_before_the_lap(
     ]
 
 
+def test_run_clock_publishes_a_pit_and_stint_before_the_lap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Publish a stop and the tyre snapshot that share a lap's timestamp before that lap."""
+    clock = _Clock()
+    _use_clock(monkeypatch, clock)
+    pit = _pit(PLUS_10)
+    stint = _stint()
+    lap = _lap(PLUS_10)
+    simulation, mqtt = _simulation(_payload(laps=[lap], pits=[pit], stints=[stint]))
+    simulation.run_clock(ORIGIN, 1)
+    _assert_session_untouched(mqtt)
+    stint_body = _body(stint)
+    stint_body["date"] = PLUS_10
+    assert _messages(mqtt) == [
+        ("pit", _body(pit)),
+        ("stint", stint_body),
+        ("lap", _body(lap)),
+    ]
+
+
 def test_run_clock_publishes_each_stamp_in_feed_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Publish interval, then lap, then position, using the original stamp string."""
+    """Publish interval, then position, then lap, using the original stamp string."""
     clock = _Clock()
     _use_clock(monkeypatch, clock)
     first_interval = _interval(OFFSET_PLUS_10, driver_number=1)
@@ -318,8 +374,8 @@ def test_run_clock_publishes_each_stamp_in_feed_order(monkeypatch: pytest.Monkey
     assert _messages(mqtt) == [
         ("interval", _body(first_interval)),
         ("interval", _body(second_interval)),
-        ("lap", _body(lap)),
         ("position", _body(position)),
+        ("lap", _body(lap)),
         ("interval", _body(next_interval)),
     ]
 
@@ -376,7 +432,7 @@ def test_run_clock_empty_schedule_does_not_connect(monkeypatch: pytest.MonkeyPat
     """Publish nothing and leave the session untouched when nothing is upcoming."""
     clock = _Clock()
     _use_clock(monkeypatch, clock)
-    simulation, mqtt = _simulation(HistoricalPayload([], [], [], []))
+    simulation, mqtt = _simulation(HistoricalPayload([], [], [], [], [], []))
     simulation.run_clock(ORIGIN, 1)
     _assert_session_untouched(mqtt)
     assert mqtt.published == []

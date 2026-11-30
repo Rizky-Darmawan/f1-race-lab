@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from src.driver_lap import DriverLap, LapOvertake
+from src.driver_lap import DriverLap, LapOvertake, LapPit, LapStint
 from src.lap_embedder import LapEmbedder, embed_laps, lap_sentence
 
 
@@ -110,16 +110,56 @@ def test_lap_sentence_appends_overtakes_in_arrival_order() -> None:
     """Name each car this driver passed, and the place they moved into."""
     with_passes = _lap(1)
     with_passes.overtakes = [
-        LapOvertake(overtaken_driver_number=63, position=2),
-        LapOvertake(overtaken_driver_number=55, position=1),
+        LapOvertake(
+            overtaken_driver_number=63,
+            position=2,
+            overtaken_driver_name="George Russell",
+        ),
+        LapOvertake(
+            overtaken_driver_number=55,
+            position=1,
+            overtaken_driver_name="Carlos Sainz",
+        ),
     ]
     pit_out = _lap(44, pit_out=True)
     pit_out.overtakes = [LapOvertake(overtaken_driver_number=63, position=2)]
-    assert (
-        lap_sentence(with_passes)
-        == "Lap 5, driver 1: 30, 40, 25, total 100, overtook 63 for P2, 55 for P1."
+    assert lap_sentence(with_passes) == (
+        "Lap 5, driver 1: 30, 40, 25, total 100, "
+        "overtook George Russell (63) for P2, Carlos Sainz (55) for P1."
     )
     assert (
         lap_sentence(pit_out)
-        == "Lap 5, driver 44: 30, 40, 25, total 100, pit out, overtook 63 for P2."
+        == "Lap 5, driver 44: 30, 40, 25, total 100, pit out, overtook driver 63 for P2."
+    )
+
+
+def test_lap_sentence_names_the_driver_and_appends_stint_and_pit() -> None:
+    """Name the driver, then add the tyre and the stop when the lap has them."""
+    named = _lap(1)
+    named.driver_name = "Max Verstappen"
+    assert lap_sentence(named) == "Lap 5, Max Verstappen (1): 30, 40, 25, total 100."
+    named.position = 2
+    assert lap_sentence(named) == "Lap 5, Max Verstappen (1), P2: 30, 40, 25, total 100."
+
+    full = _lap(1, pit_out=True)
+    full.driver_name = "Max Verstappen"
+    full.stint = LapStint(compound="SOFT", stint_number=2, tyre_age=8)
+    full.overtakes = [
+        LapOvertake(
+            overtaken_driver_number=63,
+            position=2,
+            overtaken_driver_name="George Russell",
+        )
+    ]
+    full.pit = LapPit(lane_duration=21.4, pit_duration=24.1, stop_duration=2.3)
+    assert lap_sentence(full) == (
+        "Lap 5, Max Verstappen (1): 30, 40, 25, total 100, "
+        "SOFT stint 2 age 8, pit out, overtook George Russell (63) for P2, "
+        "pit lane 21.4 stop 2.3 pit 24.1."
+    )
+
+    no_stop = _lap(1)
+    no_stop.pit = LapPit(lane_duration=21.4, pit_duration=24.1, stop_duration=None)
+    assert (
+        lap_sentence(no_stop) == "Lap 5, driver 1: 30, 40, 25, total 100, pit lane 21.4 pit 24.1."
     )

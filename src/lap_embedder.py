@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Callable
 
-from src.driver_lap import DriverLap
+from src.driver_lap import DriverLap, LapOvertake
 
 _BATCH_SIZE = 8
 _BATCH_WINDOW_SECONDS = 2.0
@@ -17,18 +17,35 @@ def lap_sentence(lap: DriverLap) -> str:
             return "-"
         return f"{value:g}"
 
+    def passed(item: LapOvertake) -> str:
+        if item.overtaken_driver_name:
+            driver = f"{item.overtaken_driver_name} ({item.overtaken_driver_number})"
+        else:
+            driver = f"driver {item.overtaken_driver_number}"
+        return f"{driver} for P{item.position}"
+
+    who = (
+        f"{lap.driver_name} ({lap.driver_number})"
+        if lap.driver_name
+        else f"driver {lap.driver_number}"
+    )
+    place = f", P{lap.position}" if lap.position is not None else ""
     text = (
-        f"Lap {lap.lap_number}, driver {lap.driver_number}: "
+        f"Lap {lap.lap_number}, {who}{place}: "
         f"{sector(lap.sector_1)}, {sector(lap.sector_2)}, {sector(lap.sector_3)}, "
         f"total {sector(lap.lap_time)}"
     )
+    if lap.stint is not None:
+        text += f", {lap.stint.compound} stint {lap.stint.stint_number} age {lap.stint.tyre_age}"
     if lap.is_pit_out_lap:
         text += ", pit out"
     if lap.overtakes:
-        passes = ", ".join(
-            f"{item.overtaken_driver_number} for P{item.position}" for item in lap.overtakes
-        )
-        text += f", overtook {passes}"
+        text += ", overtook " + ", ".join(passed(item) for item in lap.overtakes)
+    if lap.pit is not None:
+        text += f", pit lane {sector(lap.pit.lane_duration)}"
+        if lap.pit.stop_duration is not None:
+            text += f" stop {sector(lap.pit.stop_duration)}"
+        text += f" pit {sector(lap.pit.pit_duration)}"
     return text + "."
 
 

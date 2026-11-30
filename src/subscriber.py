@@ -11,22 +11,26 @@ from src.driver_lap import DriverLap, DriverLapLog
 from src.historical.interval import Interval
 from src.historical.lap import Lap
 from src.historical.overtake import Overtake
+from src.historical.pit import Pit
 from src.historical.position import Position
+from src.historical.stint import Stint
 from src.initial_state import LiveGrid
 
 _CLIENT_ID = "f1-race-lab-subscriber"
 _INTERVAL_TOPIC = "interval"
 _LAP_TOPIC = "lap"
 _OVERTAKE_TOPIC = "overtake"
+_PIT_TOPIC = "pit"
 _POSITION_TOPIC = "position"
+_STINT_TOPIC = "stint"
 
 
 class Subscriber:
-    """Keep the live grid in step with interval, lap, position, and overtake messages.
+    """Keep the live grid in step with interval, lap, position, overtake, pit, and stint.
 
-    Each lap snapshot is also folded into a per-driver lap log. Passes from the
-    overtake topic are attached to that driver's open lap. The snapshot that
-    finishes a lap is placed on ``finished_laps`` for a later batch task.
+    Each lap snapshot is also folded into a per-driver lap log. Passes, the pit
+    stop, and the tyre snapshot are attached to that driver's open lap. The
+    snapshot that finishes a lap is placed on ``finished_laps`` for a later batch task.
     """
 
     def __init__(
@@ -39,7 +43,9 @@ class Subscriber:
         self._uri = f"mqtt://{host}:{port}"
         self._topics = topics
         self._live_grid = live_grid
-        self._lap_log = DriverLapLog()
+        self._lap_log = DriverLapLog({number: row.driver_name for number, row in live_grid.items()})
+        for row in live_grid.values():
+            self._lap_log.add_position(row.driver_number, row.position)
         self._finished_laps: asyncio.Queue[DriverLap] = asyncio.Queue()
         self._latest: dict[str, object] | None = None
         self._clients: list[asyncio.Queue[dict[str, object]]] = []
@@ -74,11 +80,21 @@ class Subscriber:
             row = self._live_grid.get(position.driver_number)
             if row is not None:
                 row.position = position.position
+            self._lap_log.add_position(position.driver_number, position.position)
             return position.date
         if topic == _OVERTAKE_TOPIC:
             overtake = Overtake(**json.loads(raw))
             self._lap_log.add_overtake(overtake)
             return overtake.date
+        if topic == _PIT_TOPIC:
+            pit = Pit(**json.loads(raw))
+            self._lap_log.add_pit(pit)
+            return pit.date
+        if topic == _STINT_TOPIC:
+            payload = json.loads(raw)
+            at = payload.pop("date", "")
+            self._lap_log.add_stint(Stint(**payload))
+            return at if isinstance(at, str) else ""
         return ""
 
     def _format_live_grid(self, live_grid: dict[int, LiveGrid], at: str) -> dict[str, object]:

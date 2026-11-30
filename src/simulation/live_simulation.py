@@ -7,24 +7,30 @@ from datetime import UTC, datetime
 from src.historical.interval import Interval
 from src.historical.lap import Lap
 from src.historical.overtake import Overtake
+from src.historical.pit import Pit
 from src.historical.position import Position
+from src.historical.stint import Stint
 from src.simulation.mqtt_client import MqttClient
 from src.simulation.publisher import (
     IntervalPublisher,
     LapPublisher,
     OvertakePublisher,
+    PitPublisher,
     PositionPublisher,
+    StintPublisher,
 )
 
 
 @dataclass(frozen=True)
 class HistoricalPayload:
-    """Interval, lap, position, and overtake rows loaded for one replay."""
+    """Interval, lap, position, overtake, pit, and stint rows loaded for one replay."""
 
     intervals: list[Interval]
     laps: list[Lap]
     positions: list[Position]
     overtakes: list[Overtake]
+    pits: list[Pit]
+    stints: list[Stint]
 
 
 class LiveSimulation:
@@ -35,6 +41,8 @@ class LiveSimulation:
         self._mqtt = mqtt
         self._interval_publisher = IntervalPublisher(payload.intervals, mqtt)
         self._overtake_publisher = OvertakePublisher(payload.overtakes, mqtt)
+        self._pit_publisher = PitPublisher(payload.pits, mqtt)
+        self._stint_publisher = StintPublisher(payload.stints, payload.laps, mqtt)
         self._lap_publisher = LapPublisher(payload.laps, mqtt)
         self._position_publisher = PositionPublisher(payload.positions, mqtt)
 
@@ -46,6 +54,7 @@ class LiveSimulation:
         """
         stamps = {row.date for row in self._payload.intervals}
         stamps.update(row.date for row in self._payload.overtakes)
+        stamps.update(row.date for row in self._payload.pits)
         stamps.update(row.date_start for row in self._payload.laps)
         stamps.update(row.date for row in self._payload.positions)
         upcoming: list[tuple[datetime, str]] = []
@@ -62,8 +71,10 @@ class LiveSimulation:
     def _publish_all(self, iso_date: str) -> None:
         self._interval_publisher.publish(iso_date)
         self._overtake_publisher.publish(iso_date)
-        self._lap_publisher.publish(iso_date)
+        self._pit_publisher.publish(iso_date)
+        self._stint_publisher.publish(iso_date)
         self._position_publisher.publish(iso_date)
+        self._lap_publisher.publish(iso_date)
 
     def _session(self, start: datetime, speed: float) -> None:
         """Connect, replay, and disconnect."""

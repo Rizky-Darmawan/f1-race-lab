@@ -3,13 +3,17 @@
 from src.historical.interval import Interval
 from src.historical.lap import Lap
 from src.historical.overtake import Overtake
+from src.historical.pit import Pit
 from src.historical.position import Position
+from src.historical.stint import Stint
 from src.simulation.mqtt_client import MqttClient
 from src.simulation.publisher import (
     IntervalPublisher,
     LapPublisher,
     OvertakePublisher,
+    PitPublisher,
     PositionPublisher,
+    StintPublisher,
 )
 
 T0 = "2026-03-29T06:00:10+00:00"
@@ -138,4 +142,74 @@ def test_overtake_lookup_groups_rows_by_date() -> None:
 def test_overtake_lookup_is_empty_without_rows() -> None:
     """Return no timestamps when there are no overtake rows."""
     publisher = OvertakePublisher([], MqttClient())
+    assert publisher._lookup == {}
+
+
+def _pit(date: str, driver_number: int) -> Pit:
+    return Pit(
+        date=date,
+        driver_number=driver_number,
+        lane_duration=21.4,
+        lap_number=3,
+        meeting_key=1,
+        pit_duration=24.1,
+        session_key=2,
+        stop_duration=2.3,
+    )
+
+
+def _stint(driver_number: int, compound: str = "SOFT") -> Stint:
+    return Stint(
+        compound=compound,
+        driver_number=driver_number,
+        lap_end=3,
+        lap_start=1,
+        meeting_key=1,
+        session_key=2,
+        stint_number=2,
+        tyre_age_at_start=6,
+    )
+
+
+def test_pit_lookup_groups_rows_by_date() -> None:
+    """Group pit stops under their date and keep input order."""
+    first = _pit(T0, driver_number=1)
+    later = _pit(T1, driver_number=81)
+    second = _pit(T0, driver_number=44)
+    publisher = PitPublisher([first, later, second], MqttClient())
+    assert publisher._lookup == {
+        T0: [first, second],
+        T1: [later],
+    }
+
+
+def test_pit_lookup_is_empty_without_rows() -> None:
+    """Return no timestamps when there are no pit rows."""
+    publisher = PitPublisher([], MqttClient())
+    assert publisher._lookup == {}
+
+
+def test_stint_lookup_groups_rows_by_the_matching_lap_completion() -> None:
+    """Key each snapshot by the completion time of that driver and lap."""
+    first_lap = _lap(T0, driver_number=1)
+    second_lap = _lap(T0, driver_number=44)
+    later_lap = _lap(T1, driver_number=81)
+    first = _stint(1)
+    later = _stint(81, compound="HARD")
+    second = _stint(44, compound="MEDIUM")
+    missing = _stint(99)
+    publisher = StintPublisher(
+        [first, later, second, missing],
+        [first_lap, later_lap, second_lap],
+        MqttClient(),
+    )
+    assert publisher._lookup == {
+        T0: [first, second],
+        T1: [later],
+    }
+
+
+def test_stint_lookup_is_empty_without_rows() -> None:
+    """Return no timestamps when there are no stint rows."""
+    publisher = StintPublisher([], [], MqttClient())
     assert publisher._lookup == {}
