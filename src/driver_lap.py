@@ -84,11 +84,11 @@ class DriverLapLog:
             return stint.tyre_age_at_start
         return stint.tyre_age_at_start + (stint.lap_end - stint.lap_start)
 
-    def _remember_open(self, row: DriverLap) -> None:
+    def _remember_lap_still_open(self, row: DriverLap) -> None:
         """Track the lap this driver is still running."""
         self._open[row.driver_number] = row
 
-    def _close(self, row: DriverLap) -> None:
+    def _close_running_lap(self, row: DriverLap) -> None:
         """Drop the open-lap pointer once this row is the one that finished."""
         if self._open.get(row.driver_number) is row:
             del self._open[row.driver_number]
@@ -184,25 +184,25 @@ class DriverLapLog:
         Returns the row only when this snapshot is the one that finishes the lap.
         Earlier sector snapshots return ``None``.
         """
-        key = (lap.driver_number, lap.lap_number)
-        row = self._laps.get(key)
+        lookup_key = (lap.driver_number, lap.lap_number)
+        row = self._laps.get(lookup_key)
         if row is None:
             row = self._create_lap_row_and_flush_pending_overtakes_pit_and_stint(lap)
-        sector_1 = self._duration(lap.duration_sector_1)
-        sector_2 = self._duration(lap.duration_sector_2)
-        sector_3 = self._duration(lap.duration_sector_3)
-        if sector_1 is not None:
-            row.sector_1 = sector_1
-        if sector_2 is not None:
-            row.sector_2 = sector_2
-        if sector_3 is not None:
-            row.sector_3 = sector_3
+        sector_1_duration = self._duration(lap.duration_sector_1)
+        sector_2_duration = self._duration(lap.duration_sector_2)
+        sector_3_duration = self._duration(lap.duration_sector_3)
+        if sector_1_duration is not None:
+            row.sector_1 = sector_1_duration
+        if sector_2_duration is not None:
+            row.sector_2 = sector_2_duration
+        if sector_3_duration is not None:
+            row.sector_3 = sector_3_duration
         if row.lap_time is not None:
             return None
-        lap_time = self._duration(lap.lap_duration)
-        if lap_time is None:
-            self._remember_open(row)
+        total_lap_time = self._duration(lap.lap_duration)
+        if total_lap_time is None:
+            self._remember_lap_still_open(row)
             return None
-        row.lap_time = lap_time
-        self._close(row)
+        row.lap_time = total_lap_time
+        self._close_running_lap(row)
         return row
