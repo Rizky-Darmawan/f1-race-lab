@@ -50,6 +50,12 @@ class LiveSimulation:
         return date if date.tzinfo is not None else date.replace(tzinfo=UTC)
 
     def _collect_timestamps_str_from_payload(self) -> set[str]:
+        """Gather one ISO stamp per distinct publish time across the payload.
+
+        Intervals, overtakes, pits, and positions contribute `date`. Laps
+        contribute `date_start`. A time shared by several feeds is listed once.
+        Stints publish on the lap that completes them, so they add no stamp.
+        """
         timestamps = {row.date for row in self._payload.intervals}
         timestamps.update(row.date for row in self._payload.overtakes)
         timestamps.update(row.date for row in self._payload.pits)
@@ -62,10 +68,11 @@ class LiveSimulation:
         start: datetime,
         collected_timestamps: set[str],
     ) -> list[tuple[datetime, str]]:
-        """Return timestamps after `start`, earliest first.
+        """Pair each collected stamp with a UTC datetime after `start`.
 
-        A time shared by several feeds is listed once. Rows at `start` are
-        already in the initial grid, so they are left out.
+        Naive stamps are read as UTC, and the original string is kept so
+        publishers can look the row up. Rows at `start` are already in the
+        initial grid, so they are left out. The list is earliest first.
         """
         utc_handled_start = self._use_utc_on_missing_timezone(start)
         datetime_str_pair: list[tuple[datetime, str]] = []
@@ -93,6 +100,11 @@ class LiveSimulation:
         datetime_str_timestamps_pair: list[tuple[datetime, str]],
         speed: float = 1,
     ) -> None:
+        """Wait out each stamp on the race clock, then publish every feed for it.
+
+        The wait is the race gap from `start` divided by `speed`. A stamp
+        that is already due is published without sleeping.
+        """
         origin = self._use_utc_on_missing_timezone(start)
         wall_origin = time.perf_counter()
         for when, stamp in datetime_str_timestamps_pair:
@@ -102,17 +114,14 @@ class LiveSimulation:
                 time.sleep(remaining)
             self._publish_all_filtered_by_timestamps(stamp)
 
-    def _validate_speed_input(self, speed: float) -> None:
-        if speed <= 0:
-            raise ValueError("speed must be greater than 0")
-
     def _run_clock(self, start: datetime, speed: float = 1) -> None:
         """Replay messages after `start` at `speed` times race time.
 
         A speed of 1 keeps the wall clock in step with the race. A speed of 2
         publishes twice as fast.
         """
-        self._validate_speed_input(speed)
+        if speed <= 0:
+            raise ValueError("speed must be greater than 0")
         collected_timestamps = self._collect_timestamps_str_from_payload()
         datetime_str_timestamps_pair = self._generate_datetime_for_each_timestamps_str(
             start,
