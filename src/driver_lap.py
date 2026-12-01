@@ -73,28 +73,23 @@ class DriverLapLog:
         self._pending_stints: dict[int, LapStint] = {}
 
     def _duration(self, value: object) -> float | None:
-        """Return a sector or lap duration, ignoring missing values and booleans."""
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
         return float(value)
 
     def _tyre_age(self, stint: Stint) -> int:
-        """Return how old the tyre is on the lap this snapshot describes."""
         if stint.lap_end is None:
             return stint.tyre_age_at_start
         return stint.tyre_age_at_start + (stint.lap_end - stint.lap_start)
 
     def _remember_lap_still_open(self, row: DriverLap) -> None:
-        """Track the lap this driver is still running."""
         self._open[row.driver_number] = row
 
     def _close_running_lap(self, row: DriverLap) -> None:
-        """Drop the open-lap pointer once this row is the one that finished."""
         if self._open.get(row.driver_number) is row:
             del self._open[row.driver_number]
 
     def _create_lap_row_and_flush_pending_overtakes_pit_and_stint(self, lap: Lap) -> DriverLap:
-        """Start this driver's lap and attach anything that arrived early."""
         row = DriverLap(
             driver_number=lap.driver_number,
             lap_number=lap.lap_number,
