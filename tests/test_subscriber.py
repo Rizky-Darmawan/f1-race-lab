@@ -343,7 +343,7 @@ async def _read_snapshot_then_later_publish(
     stream = subscriber.events()
     first = await anext(stream)
     grid[1].interval = 1.5
-    subscriber._publish("2026-03-29T06:12:04+00:00")
+    subscriber._publish_latest_live_grid("2026-03-29T06:12:04+00:00")
     second = await anext(stream)
     await stream.aclose()
     assert subscriber._clients == []

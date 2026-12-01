@@ -47,7 +47,7 @@ class Subscriber:
         for row in live_grid.values():
             self._lap_log.add_position(row.driver_number, row.position)
         self._finished_laps: asyncio.Queue[DriverLap] = asyncio.Queue()
-        self._latest: dict[str, object] | None = None
+        self._latest_formatted_live_grid: dict[str, object] | None = None
         self._clients: list[asyncio.Queue[dict[str, object]]] = []
 
     @property
@@ -127,21 +127,21 @@ class Subscriber:
         ]
         return {"at": at, "lap": leader.lap, "rows": rows}
 
-    def _publish(self, at: str) -> None:
-        payload = self._format_live_grid(self._live_grid, at)
-        self._latest = payload
+    def _publish_latest_live_grid(self, at: str) -> None:
+        formatted_live_grid = self._format_live_grid(self._live_grid, at)
+        self._latest_formatted_live_grid = self._format_live_grid(self._live_grid, at)
         for client in self._clients:
-            client.put_nowait(payload)
+            client.put_nowait(formatted_live_grid)
 
     def publish_grid_snapshot(self, at: str) -> None:
         """Record the current grid so a client connecting now receives it."""
-        self._publish(at)
+        self._publish_latest_live_grid(at)
 
     async def events(self) -> AsyncIterator[dict[str, object]]:
         """Yield the latest tower, then each later update, until the client leaves."""
         client: asyncio.Queue[dict[str, object]] = asyncio.Queue()
         self._clients.append(client)
-        latest = self._latest
+        latest = self._latest_formatted_live_grid
         try:
             if latest is not None:
                 yield latest
@@ -170,6 +170,6 @@ class Subscriber:
                 ):
                     continue
                 at = self._update_live_grid(header.topic_name, payload.data)
-                self._publish(at)
+                self._publish_latest_live_grid(at)
         finally:
             await client.disconnect()
