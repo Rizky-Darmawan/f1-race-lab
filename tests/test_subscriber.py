@@ -339,7 +339,7 @@ async def _read_snapshot_then_later_publish(
     grid: dict[int, LiveGrid],
     subscriber: Subscriber,
 ) -> None:
-    subscriber.publish_snapshot("2026-03-29T06:00:00+00:00")
+    subscriber.publish_grid_snapshot("2026-03-29T06:00:00+00:00")
     stream = subscriber.events()
     first = await anext(stream)
     grid[1].interval = 1.5

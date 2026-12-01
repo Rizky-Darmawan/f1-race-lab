@@ -55,55 +55,63 @@ class Subscriber:
         """Completed laps waiting for the batch processor."""
         return self._finished_laps
 
-    def _update_live_grid(self, topic: str, raw: bytes | bytearray) -> str:
-        """Write the field this topic owns onto the driver named in the payload.
+    def _apply_interval(self, raw: bytes | bytearray) -> str:
+        interval = Interval(**json.loads(raw))
+        row = self._live_grid.get(interval.driver_number)
+        if row is not None and isinstance(interval.interval, (int, float)):
+            row.interval = float(interval.interval)
+        return interval.date
 
-        Returns the timestamp carried by the message.
-        """
+    def _apply_lap(self, raw: bytes | bytearray) -> str:
+        lap = Lap(**json.loads(raw))
+        row = self._live_grid.get(lap.driver_number)
+        if row is not None:
+            row.lap = lap.lap_number
+        finished = self._lap_log.apply(lap)
+        if finished is not None:
+            self._finished_laps.put_nowait(finished)
+        return lap.date_start
+
+    def _apply_position(self, raw: bytes | bytearray) -> str:
+        position = Position(**json.loads(raw))
+        row = self._live_grid.get(position.driver_number)
+        if row is not None:
+            row.position = position.position
+        self._lap_log.add_position(position.driver_number, position.position)
+        return position.date
+
+    def _apply_overtake(self, raw: bytes | bytearray) -> str:
+        overtake = Overtake(**json.loads(raw))
+        self._lap_log.add_overtake(overtake)
+        return overtake.date
+
+    def _apply_pit(self, raw: bytes | bytearray) -> str:
+        pit = Pit(**json.loads(raw))
+        self._lap_log.add_pit(pit)
+        return pit.date
+
+    def _apply_stint(self, raw: bytes | bytearray) -> str:
+        payload = json.loads(raw)
+        at = payload.pop("date", "")
+        self._lap_log.add_stint(Stint(**payload))
+        return at if isinstance(at, str) else ""
+
+    def _update_live_grid(self, topic: str, raw: bytes | bytearray) -> str:
         if topic == _INTERVAL_TOPIC:
-            interval = Interval(**json.loads(raw))
-            row = self._live_grid.get(interval.driver_number)
-            if row is not None and isinstance(interval.interval, (int, float)):
-                row.interval = float(interval.interval)
-            return interval.date
+            return self._apply_interval(raw)
         if topic == _LAP_TOPIC:
-            lap = Lap(**json.loads(raw))
-            row = self._live_grid.get(lap.driver_number)
-            if row is not None:
-                row.lap = lap.lap_number
-            finished = self._lap_log.apply(lap)
-            if finished is not None:
-                self._finished_laps.put_nowait(finished)
-            return lap.date_start
+            return self._apply_lap(raw)
         if topic == _POSITION_TOPIC:
-            position = Position(**json.loads(raw))
-            row = self._live_grid.get(position.driver_number)
-            if row is not None:
-                row.position = position.position
-            self._lap_log.add_position(position.driver_number, position.position)
-            return position.date
+            return self._apply_position(raw)
         if topic == _OVERTAKE_TOPIC:
-            overtake = Overtake(**json.loads(raw))
-            self._lap_log.add_overtake(overtake)
-            return overtake.date
+            return self._apply_overtake(raw)
         if topic == _PIT_TOPIC:
-            pit = Pit(**json.loads(raw))
-            self._lap_log.add_pit(pit)
-            return pit.date
+            return self._apply_pit(raw)
         if topic == _STINT_TOPIC:
-            payload = json.loads(raw)
-            at = payload.pop("date", "")
-            self._lap_log.add_stint(Stint(**payload))
-            return at if isinstance(at, str) else ""
+            return self._apply_stint(raw)
         return ""
 
     def _format_live_grid(self, live_grid: dict[int, LiveGrid], at: str) -> dict[str, object]:
-        """Turn the raw grid into a timing tower in current race order.
-
-        The lap is the one held by the driver in position 1. That driver's
-        interval is null; every other row shows its gap to the car ahead.
-        `at` is the message timestamp.
-        """
         ordered = sorted(live_grid.values(), key=lambda row: (row.position, row.driver_number))
         if not ordered:
             return {"at": at, "lap": None, "rows": []}
@@ -120,13 +128,12 @@ class Subscriber:
         return {"at": at, "lap": leader.lap, "rows": rows}
 
     def _publish(self, at: str) -> None:
-        """Store the formatted grid and hand the same payload to every client."""
         payload = self._format_live_grid(self._live_grid, at)
         self._latest = payload
         for client in self._clients:
             client.put_nowait(payload)
 
-    def publish_snapshot(self, at: str) -> None:
+    def publish_grid_snapshot(self, at: str) -> None:
         """Record the current grid so a client connecting now receives it."""
         self._publish(at)
 
@@ -144,6 +151,7 @@ class Subscriber:
             self._clients.remove(client)
 
     async def listen(self) -> None:
+        """Subscribe to the race topics and publish each update to connected clients."""
         client = MQTTClient(_CLIENT_ID)
         await client.connect(self._uri)
         try:
