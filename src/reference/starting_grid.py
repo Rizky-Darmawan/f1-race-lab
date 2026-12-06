@@ -72,12 +72,11 @@ class StartingGridData:
 
     def create_latest_grid_position(self, date: str) -> list[StartingGrid]:
         """Get the latest grid position based on given timestamp."""
-        latest_by_driver = {
-            row.driver_number: row.position for row in self._get_latest_position_by_driver(date)
-        }
+        latest_by_driver = self._get_latest_position_by_driver(date)
+        latest_by_driver_lookup = {row.driver_number: row.position for row in latest_by_driver}
         updated: list[StartingGrid] = []
         for grid_row in self._get_initial_starting_grid():
-            position = latest_by_driver.get(grid_row.driver_number)
+            position = latest_by_driver_lookup.get(grid_row.driver_number)
             if position is None:
                 updated.append(grid_row)
                 continue
