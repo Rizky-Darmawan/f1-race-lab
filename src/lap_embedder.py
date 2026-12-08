@@ -1,19 +1,23 @@
 """Embed finished laps in batches, off the live timing loop."""
 
 import asyncio
+import os
 import shutil
 from pathlib import Path
 
 import lancedb
+from dotenv import load_dotenv
 from langchain.embeddings import init_embeddings
 from langchain_core.embeddings import Embeddings
 
 from src.driver_lap import DriverLap, LapPit, LapStint
 
+load_dotenv()
+
 _BATCH_SIZE = 8
 _BATCH_WINDOW_SECONDS = 2.0
 _EMBEDDING_MODEL = "openai:text-embedding-3-small"
-_OPENAI_API_KEY = "stub"
+_OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 _DB_PATH = Path(__file__).resolve().parents[1] / "data" / "lancedb"
 _TABLE_NAME = "laps"
 
