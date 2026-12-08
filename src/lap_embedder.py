@@ -1,6 +1,7 @@
 """Embed finished laps in batches, off the live timing loop."""
 
 import asyncio
+import shutil
 from pathlib import Path
 
 import lancedb
@@ -133,3 +134,11 @@ class LapEmbedder:
         while True:
             sentences = await self._collect_batch()
             await asyncio.to_thread(self._embed_laps, sentences)
+
+    def cleanup_local_db(self) -> None:
+        """Delete the session database, and the data folder when it is left empty."""
+        if self._db_path.exists():
+            shutil.rmtree(self._db_path)
+        parent = self._db_path.parent
+        if parent.exists() and not any(parent.iterdir()):
+            parent.rmdir()

@@ -1,7 +1,6 @@
 """Tests for batching finished laps and turning each batch into lines."""
 
 import asyncio
-import shutil
 from pathlib import Path
 
 import lancedb
@@ -155,9 +154,9 @@ def _stored_texts(db_path: Path) -> list[str]:
     return table.to_arrow().column("text").to_pylist()
 
 
-def test_a_deleted_database_folder_is_created_again(tmp_path: Path) -> None:
-    """Append batches, then start a new database after the folder is removed."""
-    db_path = tmp_path / "lancedb"
+def test_cleanup_removes_the_session_database(tmp_path: Path) -> None:
+    """Append batches, then delete the database when the session ends."""
+    db_path = tmp_path / "data" / "lancedb"
     embedder = LapEmbedder(asyncio.Queue(), db_path=db_path)
     embedder._embeddings = _StubEmbeddings()
     first = "Lap 5, driver 1: 30, 40, 25, total 100."
@@ -167,6 +166,8 @@ def test_a_deleted_database_folder_is_created_again(tmp_path: Path) -> None:
     embedder._embed_laps([second])
     assert _stored_texts(db_path) == [first, second]
 
-    shutil.rmtree(db_path)
+    embedder.cleanup_local_db()
+    assert not db_path.exists()
+    assert not db_path.parent.exists()
     embedder._embed_laps([second])
     assert _stored_texts(db_path) == [second]

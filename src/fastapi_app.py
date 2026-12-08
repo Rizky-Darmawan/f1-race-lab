@@ -14,7 +14,8 @@ from src.subscriber import Subscriber
 def create_app(subscriber: Subscriber) -> FastAPI:
     """Stream one shared MQTT listener to every client on `/timing`.
 
-    A second task embeds each batch of finished laps.
+    A second task embeds each batch of finished laps. Its database lasts for
+    this process and is removed when the process stops.
     """
 
     @asynccontextmanager
@@ -32,6 +33,7 @@ def create_app(subscriber: Subscriber) -> FastAPI:
                     await task
                 except asyncio.CancelledError:
                     pass
+            embedder.cleanup_local_db()
 
     app = FastAPI(lifespan=lifespan)
 
