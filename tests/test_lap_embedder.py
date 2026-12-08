@@ -1,6 +1,10 @@
 """Tests for batching finished laps and turning each batch into lines."""
 
 import asyncio
+import shutil
+from pathlib import Path
+
+import lancedb
 
 from src.driver_lap import DriverLap, LapOvertake, LapPit, LapStint
 from src.lap_embedder import LapEmbedder, _LapSentence
@@ -137,3 +141,32 @@ def test_lap_sentence_names_the_driver_and_appends_stint_and_pit() -> None:
         _LapSentence(no_stop).build()
         == "Lap 5, driver 1: 30, 40, 25, total 100, pit lane 21.4 pit 24.1."
     )
+
+
+class _StubEmbeddings:
+    """Return a tiny vector so storage can be tested without a model call."""
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [[float(index), 1.0] for index, _text in enumerate(texts)]
+
+
+def _stored_texts(db_path: Path) -> list[str]:
+    table = lancedb.connect(db_path).open_table("laps")
+    return table.to_arrow().column("text").to_pylist()
+
+
+def test_a_deleted_database_folder_is_created_again(tmp_path: Path) -> None:
+    """Append batches, then start a new database after the folder is removed."""
+    db_path = tmp_path / "lancedb"
+    embedder = LapEmbedder(asyncio.Queue(), db_path=db_path)
+    embedder._embeddings = _StubEmbeddings()
+    first = "Lap 5, driver 1: 30, 40, 25, total 100."
+    second = "Lap 6, driver 44: 30, 40, 25, total 100, pit out."
+
+    embedder._embed_laps([first])
+    embedder._embed_laps([second])
+    assert _stored_texts(db_path) == [first, second]
+
+    shutil.rmtree(db_path)
+    embedder._embed_laps([second])
+    assert _stored_texts(db_path) == [second]

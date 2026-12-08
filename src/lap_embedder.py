@@ -1,7 +1,9 @@
 """Embed finished laps in batches, off the live timing loop."""
 
 import asyncio
+from pathlib import Path
 
+import lancedb
 from langchain.embeddings import init_embeddings
 from langchain_core.embeddings import Embeddings
 
@@ -11,6 +13,8 @@ _BATCH_SIZE = 8
 _BATCH_WINDOW_SECONDS = 2.0
 _EMBEDDING_MODEL = "openai:text-embedding-3-small"
 _OPENAI_API_KEY = "stub"
+_DB_PATH = Path(__file__).resolve().parents[1] / "data" / "lancedb"
+_TABLE_NAME = "laps"
 
 
 class _LapSentence:
@@ -86,17 +90,28 @@ class LapEmbedder:
         finished_laps: asyncio.Queue[DriverLap],
         batch_size: int = _BATCH_SIZE,
         batch_window: float = _BATCH_WINDOW_SECONDS,
+        db_path: Path = _DB_PATH,
     ) -> None:
         self._finished_laps = finished_laps
         self._batch_size = batch_size
         self._batch_window = batch_window
+        self._db_path = db_path
         self._embeddings: Embeddings = init_embeddings(_EMBEDDING_MODEL, api_key=_OPENAI_API_KEY)
 
     def _embed_laps(self, sentences: list[str]) -> None:
         print(f"embed batch ({len(sentences)})")
         for sentence in sentences:
             print(f"  {sentence}")
-        self._embeddings.embed_documents(sentences)
+        vectors = self._embeddings.embed_documents(sentences)
+        database = lancedb.connect(self._db_path)
+        rows = [
+            {"text": sentence, "vector": vector}
+            for sentence, vector in zip(sentences, vectors, strict=True)
+        ]
+        if database.table_exists([_TABLE_NAME]):
+            database.open_table(_TABLE_NAME).add(rows)
+        else:
+            database.create_table(_TABLE_NAME, data=rows)
 
     async def _collect_batch(self) -> list[str]:
         """Collect one batch and turn each finished lap into a line."""
