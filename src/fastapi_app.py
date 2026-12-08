@@ -14,8 +14,7 @@ from src.subscriber import Subscriber
 def create_app(subscriber: Subscriber) -> FastAPI:
     """Stream one shared MQTT listener to every client on `/timing`.
 
-    A second task embeds finished laps. Until a model is wired in, that task
-    prints each batch.
+    A second task embeds each batch of finished laps.
     """
 
     @asynccontextmanager

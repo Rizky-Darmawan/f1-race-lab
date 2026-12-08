@@ -1,12 +1,6 @@
-"""Tests for batching finished laps and handing each batch to the embedder."""
+"""Tests for batching finished laps and turning each batch into lines."""
 
 import asyncio
-import io
-import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
-
-import pytest
 
 from src.driver_lap import DriverLap, LapOvertake, LapPit, LapStint
 from src.lap_embedder import LapEmbedder, _LapSentence
@@ -24,88 +18,41 @@ def _lap(driver_number: int, lap_number: int = 5, pit_out: bool = False) -> Driv
     )
 
 
-class _PrintedBatches(io.TextIOBase):
-    """Collect the batches ``_embed_laps`` prints."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.batches: list[list[str]] = []
-
-    def write(self, data: str) -> int:
-        for line in data.splitlines():
-            if line.startswith("embed batch"):
-                self.batches.append([])
-            elif self.batches and line.startswith("  "):
-                self.batches[-1].append(line[2:])
-        return len(data)
-
-
-@contextmanager
-def _printed_batches() -> Iterator[_PrintedBatches]:
-    printed = _PrintedBatches()
-    previous = sys.stdout
-    sys.stdout = printed
-    try:
-        yield printed
-    finally:
-        sys.stdout = previous
-
-
-async def _wait_until(ready: list[list[str]], timeout: float) -> None:
-    started = asyncio.get_running_loop().time()
-    while not ready:
-        if asyncio.get_running_loop().time() - started > timeout:
-            raise AssertionError("embedder did not flush a batch in time")
-        await asyncio.sleep(0.01)
-
-
 async def _one_lap_waits_for_the_window() -> None:
     finished: asyncio.Queue[DriverLap] = asyncio.Queue()
-    with _printed_batches() as printed:
-        embedder = LapEmbedder(finished, batch_window=0.15)
-        task = asyncio.create_task(embedder.run())
-        finished.put_nowait(_lap(1))
-        await asyncio.sleep(0.05)
-        assert printed.batches == []
-        await _wait_until(printed.batches, timeout=0.5)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert printed.batches == [[_LapSentence(_lap(1)).build()]]
+    embedder = LapEmbedder(finished, batch_window=0.15)
+    task = asyncio.create_task(embedder._collect_batch())
+    finished.put_nowait(_lap(1))
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    sentences = await asyncio.wait_for(task, timeout=0.5)
+    assert sentences == [_LapSentence(_lap(1)).build()]
 
 
 async def _eight_laps_flush_before_the_window() -> None:
     finished: asyncio.Queue[DriverLap] = asyncio.Queue()
-    with _printed_batches() as printed:
-        embedder = LapEmbedder(finished, batch_size=8, batch_window=30)
-        task = asyncio.create_task(embedder.run())
-        for driver_number in range(1, 9):
-            finished.put_nowait(_lap(driver_number))
-        started = asyncio.get_running_loop().time()
-        await _wait_until(printed.batches, timeout=1)
-        elapsed = asyncio.get_running_loop().time() - started
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert elapsed < 2
-        expected = [_LapSentence(_lap(driver_number)).build() for driver_number in range(1, 9)]
-        assert printed.batches == [expected]
+    embedder = LapEmbedder(finished, batch_size=8, batch_window=30)
+    for driver_number in range(1, 9):
+        finished.put_nowait(_lap(driver_number))
+    started = asyncio.get_running_loop().time()
+    sentences = await asyncio.wait_for(embedder._collect_batch(), timeout=1)
+    elapsed = asyncio.get_running_loop().time() - started
+    assert elapsed < 2
+    expected = [_LapSentence(_lap(driver_number)).build() for driver_number in range(1, 9)]
+    assert sentences == expected
 
 
 async def _two_laps_in_one_window_share_a_batch() -> None:
     finished: asyncio.Queue[DriverLap] = asyncio.Queue()
-    with _printed_batches() as printed:
-        embedder = LapEmbedder(finished, batch_size=8, batch_window=0.1)
-        task = asyncio.create_task(embedder.run())
-        finished.put_nowait(_lap(1))
-        finished.put_nowait(_lap(44, pit_out=True))
-        await _wait_until(printed.batches, timeout=0.5)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert printed.batches == [
-            [_LapSentence(_lap(1)).build(), _LapSentence(_lap(44, pit_out=True)).build()]
-        ]
+    embedder = LapEmbedder(finished, batch_size=8, batch_window=0.1)
+    task = asyncio.create_task(embedder._collect_batch())
+    finished.put_nowait(_lap(1))
+    finished.put_nowait(_lap(44, pit_out=True))
+    sentences = await asyncio.wait_for(task, timeout=0.5)
+    assert sentences == [
+        _LapSentence(_lap(1)).build(),
+        _LapSentence(_lap(44, pit_out=True)).build(),
+    ]
 
 
 def test_a_single_lap_is_embedded_when_the_window_closes() -> None:
@@ -113,23 +60,14 @@ def test_a_single_lap_is_embedded_when_the_window_closes() -> None:
     asyncio.run(_one_lap_waits_for_the_window())
 
 
-def test_a_full_batch_is_embedded_without_waiting_out_the_window() -> None:
-    """Embed as soon as eight laps are waiting."""
+def test_a_full_batch_is_returned_without_waiting_out_the_window() -> None:
+    """Return as soon as eight laps are waiting."""
     asyncio.run(_eight_laps_flush_before_the_window())
 
 
 def test_laps_that_finish_together_share_one_batch() -> None:
-    """Two cars finishing inside the window are one embedding call."""
+    """Two cars finishing inside the window are one batch."""
     asyncio.run(_two_laps_in_one_window_share_a_batch())
-
-
-def test_embed_laps_prints_the_batch(capsys: pytest.CaptureFixture[str]) -> None:
-    """The stand-in model prints the batch instead of encoding it."""
-    sentence = _LapSentence(_lap(1, pit_out=True)).build()
-    LapEmbedder(asyncio.Queue())._embed_laps([sentence])
-    printed = capsys.readouterr().out
-    assert "embed batch (1)" in printed
-    assert sentence in printed
 
 
 def test_lap_sentence_includes_sectors_total_and_a_pit_out() -> None:

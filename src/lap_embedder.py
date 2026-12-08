@@ -2,10 +2,15 @@
 
 import asyncio
 
+from langchain.embeddings import init_embeddings
+from langchain_core.embeddings import Embeddings
+
 from src.driver_lap import DriverLap, LapPit, LapStint
 
 _BATCH_SIZE = 8
 _BATCH_WINDOW_SECONDS = 2.0
+_EMBEDDING_MODEL = "openai:text-embedding-3-small"
+_OPENAI_API_KEY = "stub"
 
 
 class _LapSentence:
@@ -85,13 +90,16 @@ class LapEmbedder:
         self._finished_laps = finished_laps
         self._batch_size = batch_size
         self._batch_window = batch_window
+        self._embeddings: Embeddings = init_embeddings(_EMBEDDING_MODEL, api_key=_OPENAI_API_KEY)
 
     def _embed_laps(self, sentences: list[str]) -> None:
         print(f"embed batch ({len(sentences)})")
         for sentence in sentences:
             print(f"  {sentence}")
+        self._embeddings.embed_documents(sentences)
 
-    async def _collect_batch(self) -> list[DriverLap]:
+    async def _collect_batch(self) -> list[str]:
+        """Collect one batch and turn each finished lap into a line."""
         first = await self._finished_laps.get()
         batch = [first]
         deadline = asyncio.get_running_loop().time() + self._batch_window
@@ -103,11 +111,10 @@ class LapEmbedder:
                 batch.append(await asyncio.wait_for(self._finished_laps.get(), remaining))
             except TimeoutError:
                 break
-        return batch
+        return [_LapSentence(lap).build() for lap in batch]
 
     async def run(self) -> None:
         """Embed batches until this task is cancelled."""
         while True:
-            batch = await self._collect_batch()
-            sentences = [_LapSentence(lap).build() for lap in batch]
+            sentences = await self._collect_batch()
             await asyncio.to_thread(self._embed_laps, sentences)
