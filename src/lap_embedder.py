@@ -17,7 +17,6 @@ load_dotenv()
 _BATCH_SIZE = 8
 _BATCH_WINDOW_SECONDS = 2.0
 _EMBEDDING_MODEL = "openai:text-embedding-3-small"
-_OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 _DB_PATH = Path(__file__).resolve().parents[1] / "data" / "lancedb"
 _TABLE_NAME = "laps"
 
@@ -101,13 +100,22 @@ class LapEmbedder:
         self._batch_size = batch_size
         self._batch_window = batch_window
         self._db_path = db_path
-        self._embeddings: Embeddings = init_embeddings(_EMBEDDING_MODEL, api_key=_OPENAI_API_KEY)
+        self._embeddings: Embeddings | None = None
+
+    def _build_embedder(self) -> Embeddings:
+        if self._embeddings is not None:
+            return self._embeddings
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise RuntimeError("Set OPENAI_API_KEY in .env before embedding laps.")
+        self._embeddings = init_embeddings(_EMBEDDING_MODEL, api_key=api_key)
+        return self._embeddings
 
     def _embed_laps(self, sentences: list[str]) -> None:
         print(f"embed batch ({len(sentences)})")
         for sentence in sentences:
             print(f"  {sentence}")
-        vectors = self._embeddings.embed_documents(sentences)
+        vectors = self._build_embedder().embed_documents(sentences)
         database = lancedb.connect(self._db_path)
         rows = [
             {"text": sentence, "vector": vector}
