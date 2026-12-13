@@ -7,14 +7,13 @@ from collections.abc import AsyncIterator
 from amqtt.client import MQTTClient
 from amqtt.mqtt.constants import QOS_0
 
-from src.driver_lap import DriverLap, DriverLapLog
 from src.historical.interval import Interval
 from src.historical.lap import Lap
 from src.historical.overtake import Overtake
 from src.historical.pit import Pit
 from src.historical.position import Position
-from src.historical.stint import Stint
 from src.initial_state import LiveGrid
+from src.message_store import MessageStore
 
 _CLIENT_ID = "f1-race-lab-subscriber"
 _INTERVAL_TOPIC = "interval"
@@ -28,9 +27,8 @@ _STINT_TOPIC = "stint"
 class Subscriber:
     """Keep the live grid in step with interval, lap, position, overtake, pit, and stint.
 
-    Each lap snapshot is also folded into a per-driver lap log. Passes, the pit
-    stop, and the tyre snapshot are attached to that driver's open lap. The
-    snapshot that finishes a lap is placed on ``finished_laps`` for a later batch task.
+    Every lap, position, overtake, pit, and stint message is also written in full
+    to an in-memory SQLite store, in batches. Interval messages are not stored.
     """
 
     def __init__(
@@ -39,21 +37,19 @@ class Subscriber:
         port: int,
         topics: list[str],
         live_grid: dict[int, LiveGrid],
+        store: MessageStore | None = None,
     ) -> None:
         self._uri = f"mqtt://{host}:{port}"
         self._topics = topics
         self._live_grid = live_grid
-        self._lap_log = DriverLapLog({number: row.driver_name for number, row in live_grid.items()})
-        for row in live_grid.values():
-            self._lap_log.add_position(row.driver_number, row.position)
-        self._finished_laps: asyncio.Queue[DriverLap] = asyncio.Queue()
+        self._store = MessageStore() if store is None else store
         self._latest_formatted_live_grid: dict[str, object] | None = None
         self._clients: list[asyncio.Queue[dict[str, object]]] = []
 
     @property
-    def finished_laps(self) -> asyncio.Queue[DriverLap]:
-        """Completed laps waiting for the batch processor."""
-        return self._finished_laps
+    def store(self) -> MessageStore:
+        """The in-memory database holding every lap, position, pass, stop, and tyre message."""
+        return self._store
 
     def _apply_interval(self, raw: bytes | bytearray) -> str:
         interval = Interval(**json.loads(raw))
@@ -63,38 +59,41 @@ class Subscriber:
         return interval.date
 
     def _apply_lap(self, raw: bytes | bytearray) -> str:
-        lap = Lap(**json.loads(raw))
+        payload = json.loads(raw)
+        lap = Lap(**payload)
         row = self._live_grid.get(lap.driver_number)
         if row is not None:
             row.lap = lap.lap_number
-        finished = self._lap_log.apply(lap)
-        if finished is not None:
-            self._finished_laps.put_nowait(finished)
+        self._store.put(_LAP_TOPIC, payload)
         return lap.date_start
 
     def _apply_position(self, raw: bytes | bytearray) -> str:
-        position = Position(**json.loads(raw))
+        payload = json.loads(raw)
+        position = Position(**payload)
         row = self._live_grid.get(position.driver_number)
         if row is not None:
             row.position = position.position
-        self._lap_log.add_position(position.driver_number, position.position)
+        self._store.put(_POSITION_TOPIC, payload)
         return position.date
 
     def _apply_overtake(self, raw: bytes | bytearray) -> str:
-        overtake = Overtake(**json.loads(raw))
-        self._lap_log.add_overtake(overtake)
+        payload = json.loads(raw)
+        overtake = Overtake(**payload)
+        self._store.put(_OVERTAKE_TOPIC, payload)
         return overtake.date
 
     def _apply_pit(self, raw: bytes | bytearray) -> str:
-        pit = Pit(**json.loads(raw))
-        self._lap_log.add_pit(pit)
+        payload = json.loads(raw)
+        pit = Pit(**payload)
+        self._store.put(_PIT_TOPIC, payload)
         return pit.date
 
     def _apply_stint(self, raw: bytes | bytearray) -> str:
         payload = json.loads(raw)
-        at = payload.pop("date", "")
-        self._lap_log.add_stint(Stint(**payload))
-        return at if isinstance(at, str) else ""
+        at = payload.get("date", "")
+        at = at if isinstance(at, str) else ""
+        self._store.put(_STINT_TOPIC, payload)
+        return at
 
     def _update_live_grid(self, topic: str, raw: bytes | bytearray) -> str:
         if topic == _INTERVAL_TOPIC:

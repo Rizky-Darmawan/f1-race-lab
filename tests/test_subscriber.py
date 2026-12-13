@@ -4,13 +4,13 @@ import asyncio
 import json
 from dataclasses import asdict
 
-from src.driver_lap import LapOvertake, LapPit, LapStint
 from src.historical.interval import Interval
 from src.historical.lap import Lap
 from src.historical.overtake import Overtake
 from src.historical.pit import Pit
 from src.historical.position import Position
 from src.initial_state import LiveGrid
+from src.message_store import TABLES
 from src.subscriber import Subscriber
 
 
@@ -113,14 +113,126 @@ def test_each_topic_updates_only_its_field_for_that_driver() -> None:
     )
 
 
-def test_a_position_change_is_kept_on_the_open_lap() -> None:
-    """Put the new place on the lap being run, and on the row queued when it finishes."""
+def _stored(subscriber: Subscriber) -> list[tuple[str, dict[str, object]]]:
+    asyncio.run(subscriber.store.flush())
+    connection = subscriber.store.connect()
+    try:
+        stored = []
+        for table in TABLES:
+            cursor = connection.execute(f"SELECT * FROM {table} ORDER BY id")
+            names = [column[0] for column in cursor.description]
+            for values in cursor.fetchall():
+                columns = dict(zip(names, values, strict=True))
+                del columns["id"]
+                stored.append((table, columns))
+        return stored
+    finally:
+        connection.close()
+
+
+def test_each_stored_topic_keeps_the_full_message() -> None:
+    """Write the exact payload for lap, position, overtake, pit, and stint."""
+    subscriber = _subscriber(_grid())
+    lap = json.dumps(asdict(_lap(1, 5))).encode()
+    position = json.dumps(
+        asdict(
+            Position(
+                date="2026-03-29T05:15:01+00:00",
+                driver_number=1,
+                meeting_key=1,
+                position=1,
+                session_key=2,
+            )
+        )
+    ).encode()
+    overtake = json.dumps(
+        asdict(
+            Overtake(
+                date="2026-03-29T05:15:02+00:00",
+                meeting_key=1,
+                overtaken_driver_number=63,
+                overtaking_driver_number=1,
+                position=2,
+                session_key=2,
+            )
+        )
+    ).encode()
+    pit = json.dumps(
+        asdict(
+            Pit(
+                date="2026-03-29T05:15:03+00:00",
+                driver_number=1,
+                lane_duration=21.4,
+                lap_number=4,
+                meeting_key=1,
+                pit_duration=24.1,
+                session_key=2,
+                stop_duration=2.3,
+            )
+        )
+    ).encode()
+    stint = json.dumps(
+        {
+            "compound": "SOFT",
+            "driver_number": 1,
+            "lap_end": 5,
+            "lap_start": 1,
+            "meeting_key": 1,
+            "session_key": 2,
+            "stint_number": 2,
+            "tyre_age_at_start": 6,
+            "date": "2026-03-29T05:15:04+00:00",
+        }
+    ).encode()
+    for topic, raw in [
+        ("lap", lap),
+        ("position", position),
+        ("overtake", overtake),
+        ("pit", pit),
+        ("stint", stint),
+    ]:
+        subscriber._update_live_grid(topic, raw)
+    stored = _stored(subscriber)
+    assert [table for table, _ in stored] == ["lap", "position", "overtake", "pit", "stint"]
+    expected = [json.loads(raw) for raw in (lap, position, overtake, pit, stint)]
+    for (_, columns), message in zip(stored, expected, strict=True):
+        assert columns == {
+            key: json.dumps(message[key])
+            if isinstance(message.get(key), list)
+            else message.get(key)
+            for key in columns
+        }
+
+
+def test_every_lap_snapshot_is_stored_and_interval_is_not() -> None:
+    """Store each lap message as it arrives, and skip interval messages."""
     grid = _grid()
     subscriber = _subscriber(grid)
     subscriber._update_live_grid("lap", json.dumps(asdict(_lap(1, 5))).encode())
-    open_lap = subscriber._lap_log.get(1, 5)
-    assert open_lap is not None
-    assert open_lap.position == 2
+    finished = _lap(1, 5)
+    finished.lap_duration = 100.0
+    subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
+    interval = {
+        "date": "2026-03-29T05:15:00+00:00",
+        "driver_number": 1,
+        "gap_to_leader": 1.2,
+        "interval": 1.2,
+        "meeting_key": 1,
+        "session_key": 2,
+    }
+    subscriber._update_live_grid("interval", json.dumps(interval).encode())
+    stored = _stored(subscriber)
+    assert [table for table, _ in stored] == ["lap", "lap"]
+    assert stored[0][1]["lap_duration"] is None
+    assert stored[1][1]["lap_duration"] == 100.0
+    assert grid[1].lap == 5
+    assert grid[1].interval == 1.2
+
+
+def test_a_position_message_updates_the_grid_and_is_stored() -> None:
+    """Write the tower and the database from the same message."""
+    grid = _grid()
+    subscriber = _subscriber(grid)
     subscriber._update_live_grid(
         "position",
         json.dumps(
@@ -135,141 +247,8 @@ def test_a_position_change_is_kept_on_the_open_lap() -> None:
             )
         ).encode(),
     )
-    assert open_lap.position == 1
     assert grid[1].position == 1
-    finished = _lap(1, 5)
-    finished.lap_duration = 100.0
-    subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
-    queued = subscriber.finished_laps.get_nowait()
-    assert queued.position == 1
-
-
-def test_a_finished_lap_is_queued_and_a_sector_snapshot_is_not() -> None:
-    """Record every lap snapshot, and hand only the finished lap to the batch queue."""
-    grid = _grid()
-    subscriber = _subscriber(grid)
-    subscriber._update_live_grid("lap", json.dumps(asdict(_lap(1, 5))).encode())
-    assert subscriber.finished_laps.empty()
-    open_lap = subscriber._lap_log.get(1, 5)
-    assert open_lap is not None
-    assert open_lap.lap_time is None
-
-    finished = _lap(1, 5)
-    finished.duration_sector_1 = 30.0
-    finished.duration_sector_2 = 40.0
-    finished.duration_sector_3 = 25.0
-    finished.lap_duration = 100.0
-    subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
-    queued = subscriber.finished_laps.get_nowait()
-    assert queued.driver_number == 1
-    assert queued.lap_number == 5
-    assert queued.sector_1 == 30.0
-    assert queued.lap_time == 100.0
-    assert subscriber.finished_laps.empty()
-    assert grid[1].lap == 5
-
-    subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
-    assert subscriber.finished_laps.empty()
-
-
-def test_an_overtake_stays_on_the_lap_and_leaves_the_grid_unchanged() -> None:
-    """Attach a pass to the open lap without writing the timing tower or queueing it."""
-    grid = _grid()
-    subscriber = _subscriber(grid)
-    subscriber._update_live_grid("lap", json.dumps(asdict(_lap(1, 5))).encode())
-    before = grid[1]
-    subscriber._update_live_grid(
-        "overtake",
-        json.dumps(
-            asdict(
-                Overtake(
-                    date="2026-03-29T05:15:01+00:00",
-                    meeting_key=1,
-                    overtaken_driver_number=63,
-                    overtaking_driver_number=1,
-                    position=2,
-                    session_key=2,
-                )
-            )
-        ).encode(),
-    )
-    assert subscriber.finished_laps.empty()
-    assert grid[1] is before
-    assert grid[1] == LiveGrid(
-        driver_number=1,
-        driver_name="Max Verstappen",
-        position=2,
-        interval=0.4,
-        lap=5,
-    )
-    finished = _lap(1, 5)
-    finished.duration_sector_1 = 30.0
-    finished.duration_sector_2 = 40.0
-    finished.duration_sector_3 = 25.0
-    finished.lap_duration = 100.0
-    subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
-    queued = subscriber.finished_laps.get_nowait()
-    assert queued.overtakes == [LapOvertake(overtaken_driver_number=63, position=2)]
-    assert grid[1].position == 2
-    assert grid[1].interval == 0.4
-
-
-def test_a_pit_and_stint_stay_on_the_lap_and_leave_the_grid_unchanged() -> None:
-    """Attach a stop and tyre to the open lap without writing the tower or queueing it."""
-    grid = _grid()
-    subscriber = _subscriber(grid)
-    subscriber._update_live_grid("lap", json.dumps(asdict(_lap(1, 5))).encode())
-    before = grid[1]
-    subscriber._update_live_grid(
-        "pit",
-        json.dumps(
-            asdict(
-                Pit(
-                    date="2026-03-29T05:15:01+00:00",
-                    driver_number=1,
-                    lane_duration=21.4,
-                    lap_number=4,
-                    meeting_key=1,
-                    pit_duration=24.1,
-                    session_key=2,
-                    stop_duration=2.3,
-                )
-            )
-        ).encode(),
-    )
-    stint = {
-        "compound": "SOFT",
-        "driver_number": 1,
-        "lap_end": 5,
-        "lap_start": 1,
-        "meeting_key": 1,
-        "session_key": 2,
-        "stint_number": 2,
-        "tyre_age_at_start": 6,
-        "date": "2026-03-29T05:15:02+00:00",
-    }
-    subscriber._update_live_grid("stint", json.dumps(stint).encode())
-    assert subscriber.finished_laps.empty()
-    assert grid[1] is before
-    assert grid[1] == LiveGrid(
-        driver_number=1,
-        driver_name="Max Verstappen",
-        position=2,
-        interval=0.4,
-        lap=5,
-    )
-    finished = _lap(1, 5)
-    finished.duration_sector_1 = 30.0
-    finished.duration_sector_2 = 40.0
-    finished.duration_sector_3 = 25.0
-    finished.lap_duration = 100.0
-    subscriber._update_live_grid("lap", json.dumps(asdict(finished)).encode())
-    queued = subscriber.finished_laps.get_nowait()
-    assert queued.driver_name == "Max Verstappen"
-    assert queued.pit == LapPit(lane_duration=21.4, pit_duration=24.1, stop_duration=2.3)
-    assert queued.stint == LapStint(compound="SOFT", stint_number=2, tyre_age=10)
-    assert grid[1].position == 2
-    assert grid[1].interval == 0.4
+    assert [(table, row["position"]) for table, row in _stored(subscriber)] == [("position", 1)]
 
 
 def test_unknown_driver_leaves_the_grid_unchanged() -> None:
