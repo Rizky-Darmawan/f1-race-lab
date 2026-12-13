@@ -147,3 +147,40 @@ def test_unknown_topic_is_rejected() -> None:
     store = MessageStore()
     with pytest.raises(ValueError, match="no table"):
         store.put("interval", {})
+
+
+def test_backfill_writes_all_rows_in_the_given_order() -> None:
+    """Insert earlier messages immediately, oldest first, without the queue."""
+    store = MessageStore()
+    store.backfill("position", [_POSITION, {**_POSITION, "position": 2}])
+    rows = _query(store, "SELECT position FROM position ORDER BY id")
+    assert [row["position"] for row in rows] == [3, 2]
+
+
+def test_backfill_encodes_lists_as_json_text() -> None:
+    """Use the same column mapping as live messages."""
+    store = MessageStore()
+    store.backfill(
+        "lap",
+        [
+            {
+                "date_start": "2026-03-29T05:15:00+00:00",
+                "driver_number": 1,
+                "is_pit_out_lap": False,
+                "lap_number": 5,
+                "meeting_key": 10,
+                "segments_sector_1": [2048, 2049],
+                "session_key": 20,
+            }
+        ],
+    )
+    (row,) = _query(store, "SELECT segments_sector_1, segments_sector_2 FROM lap")
+    assert row["segments_sector_1"] == "[2048, 2049]"
+    assert row["segments_sector_2"] is None
+
+
+def test_backfill_rejects_an_unknown_topic() -> None:
+    """Only topics with a table can be backfilled."""
+    store = MessageStore()
+    with pytest.raises(ValueError, match="no table"):
+        store.backfill("interval", [{}])

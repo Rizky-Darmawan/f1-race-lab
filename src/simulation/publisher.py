@@ -8,7 +8,7 @@ from src.historical.lap import Lap
 from src.historical.overtake import Overtake
 from src.historical.pit import Pit
 from src.historical.position import Position
-from src.historical.stint import Stint
+from src.historical.stint import Stint, stint_publish_dates
 from src.simulation.mqtt_client import MqttClient
 
 _INTERVAL_TOPIC = "interval"
@@ -110,25 +110,8 @@ class StintPublisher:
         self._mqtt = mqtt
         self._lookup = self._create_lookup(stints, laps)
 
-    def _completion_stamps(self, laps: list[Lap]) -> dict[tuple[int, int], str]:
-        stamps: dict[tuple[int, int], str] = {}
-        for lap in laps:
-            if lap.lap_duration is None:
-                continue
-            stamps[(lap.driver_number, lap.lap_number)] = lap.date_start
-        return stamps
-
     def _create_lookup(self, stints: list[Stint], laps: list[Lap]) -> dict[str, list[Stint]]:
-        stamps = self._completion_stamps(laps)
-        lookup: dict[str, list[Stint]] = {}
-        for stint in stints:
-            if stint.lap_end is None:
-                continue
-            stamp = stamps.get((stint.driver_number, stint.lap_end))
-            if stamp is None:
-                continue
-            lookup.setdefault(stamp, []).append(stint)
-        return lookup
+        return stint_publish_dates(stints, laps)
 
     def publish(self, iso_date: str) -> None:
         stints = self._lookup.get(iso_date)

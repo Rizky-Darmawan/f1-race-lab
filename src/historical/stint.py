@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass, replace
 from urllib.request import urlopen
 
+from src.historical.lap import Lap
+
 
 @dataclass
 class Stint:
@@ -21,6 +23,28 @@ class Stint:
     session_key: int
     stint_number: int
     tyre_age_at_start: int
+
+
+def stint_publish_dates(stints: list[Stint], laps: list[Lap]) -> dict[str, list[Stint]]:
+    """Group stint snapshots by the time the lap they reached was completed.
+
+    A snapshot belongs to the lap at its ``lap_end``. It is dated when that lap
+    finished. A snapshot with no ``lap_end``, or whose lap never finished, is left out.
+    """
+    stamps: dict[tuple[int, int], str] = {}
+    for lap in laps:
+        if lap.lap_duration is None:
+            continue
+        stamps[(lap.driver_number, lap.lap_number)] = lap.date_start
+    grouped: dict[str, list[Stint]] = {}
+    for stint in stints:
+        if stint.lap_end is None:
+            continue
+        stamp = stamps.get((stint.driver_number, stint.lap_end))
+        if stamp is None:
+            continue
+        grouped.setdefault(stamp, []).append(stint)
+    return grouped
 
 
 class StintData:

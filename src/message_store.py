@@ -130,10 +130,23 @@ class MessageStore:
         Fields the table has no column for are ignored. Columns the message
         lacks are stored as NULL.
         """
+        self._queue.put_nowait(self._encode_row(topic, message))
+
+    def _encode_row(self, topic: str, message: dict[str, Any]) -> _Row:
         columns = _SCHEMA.get(topic)
         if columns is None:
             raise ValueError(f"no table for topic {topic!r}")
-        self._queue.put_nowait((topic, tuple(_encode(message.get(name)) for name in columns)))
+        return topic, tuple(_encode(message.get(name)) for name in columns)
+
+    def backfill(self, topic: str, messages: list[dict[str, Any]]) -> None:
+        """Write earlier messages straight into the table for ``topic``.
+
+        Meant for startup, before ``run`` starts. The rows go in the order
+        given, so pass them oldest first and later live rows get higher ids.
+        """
+        rows = [self._encode_row(topic, message) for message in messages]
+        if rows:
+            self._write(rows, "backfilled")
 
     def _drain(self) -> list[_Row]:
         rows: list[_Row] = []
@@ -143,14 +156,14 @@ class MessageStore:
             except asyncio.QueueEmpty:
                 return rows
 
-    def _write(self, rows: list[_Row]) -> None:
+    def _write(self, rows: list[_Row], verb: str = "wrote") -> None:
         by_table: dict[str, list[tuple[Any, ...]]] = {}
         for topic, values in rows:
             by_table.setdefault(topic, []).append(values)
         with self._connection:
             for table, values in by_table.items():
                 self._connection.executemany(self._inserts[table], values)
-                print(f"store wrote {len(values)} row(s) to {table}")
+                print(f"store {verb} {len(values)} row(s) to {table}")
 
     async def flush(self) -> None:
         """Write everything queued so far."""
