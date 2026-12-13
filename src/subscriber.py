@@ -28,7 +28,8 @@ class Subscriber:
     """Keep the live grid in step with interval, lap, position, overtake, pit, and stint.
 
     Every lap, position, overtake, pit, and stint message is also written in full
-    to an in-memory SQLite store, in batches. Interval messages are not stored.
+    to the given in-memory SQLite store. The caller runs the store's writer and closes it.
+    Interval messages are not stored.
     """
 
     def __init__(
@@ -37,19 +38,14 @@ class Subscriber:
         port: int,
         topics: list[str],
         live_grid: dict[int, LiveGrid],
-        store: MessageStore | None = None,
+        store: MessageStore,
     ) -> None:
         self._uri = f"mqtt://{host}:{port}"
         self._topics = topics
         self._live_grid = live_grid
-        self._store = MessageStore() if store is None else store
+        self._store = store
         self._latest_formatted_live_grid: dict[str, object] | None = None
         self._clients: list[asyncio.Queue[dict[str, object]]] = []
-
-    @property
-    def store(self) -> MessageStore:
-        """The in-memory database holding every lap, position, pass, stop, and tyre message."""
-        return self._store
 
     def _apply_interval(self, raw: bytes | bytearray) -> str:
         interval = Interval(**json.loads(raw))

@@ -7,10 +7,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.sse import EventSourceResponse
 
+from src.message_store import MessageStore
 from src.subscriber import Subscriber
 
 
-def create_app(subscriber: Subscriber) -> FastAPI:
+def create_app(subscriber: Subscriber, store: MessageStore) -> FastAPI:
     """Stream one shared MQTT listener to every client on `/timing`.
 
     A second task writes the stored messages to the in-memory database in batches.
@@ -20,7 +21,7 @@ def create_app(subscriber: Subscriber) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         listen_task = asyncio.create_task(subscriber.listen())
-        store_task = asyncio.create_task(subscriber.store.run())
+        store_task = asyncio.create_task(store.run())
         try:
             yield
         finally:
@@ -31,7 +32,7 @@ def create_app(subscriber: Subscriber) -> FastAPI:
                     await task
                 except asyncio.CancelledError:
                     pass
-            await subscriber.store.close()
+            await store.close()
 
     app = FastAPI(lifespan=lifespan)
 

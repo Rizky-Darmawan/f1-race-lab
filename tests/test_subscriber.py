@@ -10,7 +10,7 @@ from src.historical.overtake import Overtake
 from src.historical.pit import Pit
 from src.historical.position import Position
 from src.initial_state import LiveGrid
-from src.message_store import TABLES
+from src.message_store import TABLES, MessageStore
 from src.subscriber import Subscriber
 
 
@@ -33,12 +33,13 @@ def _grid() -> dict[int, LiveGrid]:
     }
 
 
-def _subscriber(grid: dict[int, LiveGrid]) -> Subscriber:
+def _subscriber(grid: dict[int, LiveGrid], store: MessageStore | None = None) -> Subscriber:
     return Subscriber(
         "127.0.0.1",
         1883,
         ["interval", "lap", "position", "overtake", "pit", "stint"],
         grid,
+        MessageStore() if store is None else store,
     )
 
 
@@ -113,9 +114,9 @@ def test_each_topic_updates_only_its_field_for_that_driver() -> None:
     )
 
 
-def _stored(subscriber: Subscriber) -> list[tuple[str, dict[str, object]]]:
-    asyncio.run(subscriber.store.flush())
-    connection = subscriber.store.connect()
+def _stored(store: MessageStore) -> list[tuple[str, dict[str, object]]]:
+    asyncio.run(store.flush())
+    connection = store.connect()
     try:
         stored = []
         for table in TABLES:
@@ -132,7 +133,8 @@ def _stored(subscriber: Subscriber) -> list[tuple[str, dict[str, object]]]:
 
 def test_each_stored_topic_keeps_the_full_message() -> None:
     """Write the exact payload for lap, position, overtake, pit, and stint."""
-    subscriber = _subscriber(_grid())
+    store = MessageStore()
+    subscriber = _subscriber(_grid(), store)
     lap = json.dumps(asdict(_lap(1, 5))).encode()
     position = json.dumps(
         asdict(
@@ -192,7 +194,7 @@ def test_each_stored_topic_keeps_the_full_message() -> None:
         ("stint", stint),
     ]:
         subscriber._update_live_grid(topic, raw)
-    stored = _stored(subscriber)
+    stored = _stored(store)
     assert [table for table, _ in stored] == ["lap", "position", "overtake", "pit", "stint"]
     expected = [json.loads(raw) for raw in (lap, position, overtake, pit, stint)]
     for (_, columns), message in zip(stored, expected, strict=True):
@@ -207,7 +209,8 @@ def test_each_stored_topic_keeps_the_full_message() -> None:
 def test_every_lap_snapshot_is_stored_and_interval_is_not() -> None:
     """Store each lap message as it arrives, and skip interval messages."""
     grid = _grid()
-    subscriber = _subscriber(grid)
+    store = MessageStore()
+    subscriber = _subscriber(grid, store)
     subscriber._update_live_grid("lap", json.dumps(asdict(_lap(1, 5))).encode())
     finished = _lap(1, 5)
     finished.lap_duration = 100.0
@@ -221,7 +224,7 @@ def test_every_lap_snapshot_is_stored_and_interval_is_not() -> None:
         "session_key": 2,
     }
     subscriber._update_live_grid("interval", json.dumps(interval).encode())
-    stored = _stored(subscriber)
+    stored = _stored(store)
     assert [table for table, _ in stored] == ["lap", "lap"]
     assert stored[0][1]["lap_duration"] is None
     assert stored[1][1]["lap_duration"] == 100.0
@@ -232,7 +235,8 @@ def test_every_lap_snapshot_is_stored_and_interval_is_not() -> None:
 def test_a_position_message_updates_the_grid_and_is_stored() -> None:
     """Write the tower and the database from the same message."""
     grid = _grid()
-    subscriber = _subscriber(grid)
+    store = MessageStore()
+    subscriber = _subscriber(grid, store)
     subscriber._update_live_grid(
         "position",
         json.dumps(
@@ -248,7 +252,7 @@ def test_a_position_message_updates_the_grid_and_is_stored() -> None:
         ).encode(),
     )
     assert grid[1].position == 1
-    assert [(table, row["position"]) for table, row in _stored(subscriber)] == [("position", 1)]
+    assert [(table, row["position"]) for table, row in _stored(store)] == [("position", 1)]
 
 
 def test_unknown_driver_leaves_the_grid_unchanged() -> None:
