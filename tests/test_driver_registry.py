@@ -143,3 +143,9 @@ def test_leader_is_position_one() -> None:
     registry = _registry()
     assert registry.leader() is not None
     assert registry.leader().driver_number == 44
+
+
+def test_iteration_yields_each_registered_driver() -> None:
+    """Walking the registry returns every row, and nobody else."""
+    registry = _registry()
+    assert {row.driver_number for row in registry} == {1, 44}

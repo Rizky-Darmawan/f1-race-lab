@@ -1,5 +1,6 @@
 """Canonical driver lookup: identity plus current position and interval."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -104,6 +105,10 @@ class DriverRegistry:
         row = self._rows.get(interval.driver_number)
         if row is not None and isinstance(interval.interval, (int, float)):
             row.interval = float(interval.interval)
+
+    def __iter__(self) -> Iterator[DriverRow]:
+        """Yield each registered driver."""
+        return iter(self._rows.values())
 
     def __getitem__(self, driver_number: int) -> DriverRow:
         return self._rows[driver_number]
