@@ -11,6 +11,7 @@ from src.historical.lap import Lap
 from src.historical.overtake import Overtake
 from src.historical.pit import Pit
 from src.historical.position import Position
+from src.historical.race_control import RaceControl
 from src.historical.stint import Stint
 from src.simulation.live_simulation import HistoricalPayload, LiveSimulation
 from src.simulation.mqtt_client import MqttClient
@@ -150,6 +151,22 @@ def _stint(driver_number: int = 1) -> Stint:
     )
 
 
+def _race_control(date: str, flag: str = "YELLOW") -> RaceControl:
+    return RaceControl(
+        category="Flag",
+        date=date,
+        driver_number=None,
+        flag=flag,
+        lap_number=3,
+        meeting_key=1,
+        message="",
+        qualifying_phase=None,
+        scope="Track",
+        sector=None,
+        session_key=2,
+    )
+
+
 def _payload(
     intervals: list[Interval] | None = None,
     laps: list[Lap] | None = None,
@@ -157,6 +174,7 @@ def _payload(
     overtakes: list[Overtake] | None = None,
     pits: list[Pit] | None = None,
     stints: list[Stint] | None = None,
+    race_controls: list[RaceControl] | None = None,
 ) -> HistoricalPayload:
     return HistoricalPayload(
         intervals=intervals or [],
@@ -165,6 +183,7 @@ def _payload(
         overtakes=overtakes or [],
         pits=pits or [],
         stints=stints or [],
+        race_controls=race_controls or [],
     )
 
 
@@ -187,7 +206,9 @@ def _assert_session_untouched(mqtt: _RecordingMqtt) -> None:
     assert mqtt.disconnects == 0
 
 
-def _body(row: Interval | Lap | Position | Overtake | Pit | Stint) -> dict[str, object]:
+def _body(
+    row: Interval | Lap | Position | Overtake | Pit | Stint | RaceControl,
+) -> dict[str, object]:
     return asdict(row)
 
 
@@ -201,7 +222,7 @@ def _upcoming(simulation: LiveSimulation, start: datetime) -> list[tuple[datetim
 
 
 def test_generate_datetime_for_each_timestamps_str_merges_feeds_in_time_order() -> None:
-    """Merge interval, overtake, pit, lap, and position timestamps into one list, earliest first."""
+    """Merge interval, overtake, pit, lap, position, and race-control timestamps, earliest first."""
     simulation, _mqtt = _simulation(
         _payload(
             intervals=[_interval(PLUS_30)],
@@ -209,6 +230,7 @@ def test_generate_datetime_for_each_timestamps_str_merges_feeds_in_time_order() 
             positions=[_position(PLUS_20)],
             overtakes=[_overtake(PLUS_15)],
             pits=[_pit(PLUS_25)],
+            race_controls=[_race_control(PLUS_20)],
         )
     )
     assert _upcoming(simulation, ORIGIN) == [
@@ -354,6 +376,23 @@ def test_run_clock_publishes_a_pit_and_stint_before_the_lap(
     assert _messages(mqtt) == [
         ("pit", _body(pit)),
         ("stint", stint_body),
+        ("lap", _body(lap)),
+    ]
+
+
+def test_run_clock_publishes_race_control_before_the_lap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Publish a race-control message that shares a lap's timestamp before that lap."""
+    clock = _Clock()
+    _use_clock(monkeypatch, clock)
+    race_control = _race_control(PLUS_10)
+    lap = _lap(PLUS_10)
+    simulation, mqtt = _simulation(_payload(laps=[lap], race_controls=[race_control]))
+    simulation._run_clock(ORIGIN, 1)
+    _assert_session_untouched(mqtt)
+    assert _messages(mqtt) == [
+        ("race_control", _body(race_control)),
         ("lap", _body(lap)),
     ]
 

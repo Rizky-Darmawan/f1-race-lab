@@ -5,6 +5,7 @@ from src.historical.lap import Lap
 from src.historical.overtake import Overtake
 from src.historical.pit import Pit
 from src.historical.position import Position
+from src.historical.race_control import RaceControl
 from src.historical.stint import Stint
 from src.simulation.mqtt_client import MqttClient
 from src.simulation.publisher import (
@@ -13,6 +14,7 @@ from src.simulation.publisher import (
     OvertakePublisher,
     PitPublisher,
     PositionPublisher,
+    RaceControlPublisher,
     StintPublisher,
 )
 
@@ -124,6 +126,40 @@ def test_position_lookup_groups_rows_by_date() -> None:
 def test_position_lookup_is_empty_without_rows() -> None:
     """Return no timestamps when there are no position rows."""
     publisher = PositionPublisher([], MqttClient())
+    assert publisher._lookup == {}
+
+
+def _race_control(date: str, flag: str) -> RaceControl:
+    return RaceControl(
+        category="Flag",
+        date=date,
+        driver_number=None,
+        flag=flag,
+        lap_number=3,
+        meeting_key=1,
+        message="",
+        qualifying_phase=None,
+        scope="Track",
+        sector=None,
+        session_key=2,
+    )
+
+
+def test_race_control_lookup_groups_rows_by_date() -> None:
+    """Group race-control messages under their date and keep input order."""
+    first = _race_control(T0, "YELLOW")
+    later = _race_control(T1, "GREEN")
+    second = _race_control(T0, "RED")
+    publisher = RaceControlPublisher([first, later, second], MqttClient())
+    assert publisher._lookup == {
+        T0: [first, second],
+        T1: [later],
+    }
+
+
+def test_race_control_lookup_is_empty_without_rows() -> None:
+    """Return no timestamps when there are no race-control rows."""
+    publisher = RaceControlPublisher([], MqttClient())
     assert publisher._lookup == {}
 
 

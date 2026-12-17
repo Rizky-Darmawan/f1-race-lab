@@ -8,6 +8,7 @@ from src.historical.lap import Lap
 from src.historical.overtake import Overtake
 from src.historical.pit import Pit
 from src.historical.position import Position
+from src.historical.race_control import RaceControl
 from src.historical.stint import Stint, stint_publish_dates
 from src.simulation.mqtt_client import MqttClient
 
@@ -16,6 +17,7 @@ _LAP_TOPIC = "lap"
 _OVERTAKE_TOPIC = "overtake"
 _PIT_TOPIC = "pit"
 _POSITION_TOPIC = "position"
+_RACE_CONTROL_TOPIC = "race_control"
 _STINT_TOPIC = "stint"
 
 
@@ -142,3 +144,24 @@ class PositionPublisher:
             return
         for position in positions:
             self._mqtt.publish(_POSITION_TOPIC, json.dumps(asdict(position)).encode())
+
+
+class RaceControlPublisher:
+    """Publish race-control messages keyed by their timestamp."""
+
+    def __init__(self, race_controls: list[RaceControl], mqtt: MqttClient) -> None:
+        self._mqtt = mqtt
+        self._lookup = self._create_lookup(race_controls)
+
+    def _create_lookup(self, race_controls: list[RaceControl]) -> dict[str, list[RaceControl]]:
+        lookup: dict[str, list[RaceControl]] = {}
+        for row in race_controls:
+            lookup.setdefault(row.date, []).append(row)
+        return lookup
+
+    def publish(self, iso_date: str) -> None:
+        race_controls = self._lookup.get(iso_date)
+        if race_controls is None:
+            return
+        for row in race_controls:
+            self._mqtt.publish(_RACE_CONTROL_TOPIC, json.dumps(asdict(row)).encode())

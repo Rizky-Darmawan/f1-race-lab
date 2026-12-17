@@ -9,8 +9,12 @@ from src.historical.lap import Lap
 from src.historical.overtake import Overtake
 from src.historical.pit import Pit
 from src.historical.position import Position
+from src.historical.race_control import RaceControl
 from src.initial_state import LiveGrid
 from src.message_store import TABLES, MessageStore
+from src.race_state.driver_registry import DriverRegistry, DriverRow
+from src.race_state.race_state import RaceState
+from src.race_state.session_clock import SessionClock
 from src.subscriber import Subscriber
 
 
@@ -33,13 +37,30 @@ def _grid() -> dict[int, LiveGrid]:
     }
 
 
-def _subscriber(grid: dict[int, LiveGrid], store: MessageStore | None = None) -> Subscriber:
+def _race_state() -> RaceState:
+    return RaceState(
+        DriverRegistry(
+            {
+                1: DriverRow(1, "VER", "Max Verstappen", "Red Bull Racing", 2, 0.4),
+                44: DriverRow(44, "HAM", "Lewis Hamilton", "Ferrari", 1, 0.0),
+            }
+        ),
+        SessionClock(total_laps=57, current_lap=3),
+    )
+
+
+def _subscriber(
+    grid: dict[int, LiveGrid],
+    store: MessageStore | None = None,
+    race_state: RaceState | None = None,
+) -> Subscriber:
     return Subscriber(
         "127.0.0.1",
         1883,
-        ["interval", "lap", "position", "overtake", "pit", "stint"],
+        ["interval", "lap", "position", "overtake", "pit", "stint", "race_control"],
         grid,
         MessageStore() if store is None else store,
+        race_state,
     )
 
 
@@ -372,3 +393,81 @@ def test_events_yields_the_snapshot_then_later_publishes() -> None:
     """A connected client gets the current tower, then each later update."""
     grid = _grid()
     asyncio.run(_read_snapshot_then_later_publish(grid, _subscriber(grid)))
+
+
+def _race_control(flag: str = "YELLOW", message: str = "") -> RaceControl:
+    return RaceControl(
+        category="Flag",
+        date="2026-03-29T05:15:00+00:00",
+        driver_number=None,
+        flag=flag,
+        lap_number=4,
+        meeting_key=1,
+        message=message,
+        qualifying_phase=None,
+        scope="Track",
+        sector=None,
+        session_key=2,
+    )
+
+
+def test_live_topics_are_forwarded_to_race_state() -> None:
+    """Position, interval, and lap messages update RaceState as well as the grid."""
+    grid = _grid()
+    state = _race_state()
+    subscriber = _subscriber(grid, race_state=state)
+    subscriber._update_live_grid(
+        "interval",
+        json.dumps(
+            asdict(
+                Interval(
+                    date="2026-03-29T05:15:00+00:00",
+                    driver_number=1,
+                    gap_to_leader=1.2,
+                    interval=1.2,
+                    meeting_key=1,
+                    session_key=2,
+                )
+            )
+        ).encode(),
+    )
+    subscriber._update_live_grid("lap", json.dumps(asdict(_lap(44, 5))).encode())
+    subscriber._update_live_grid(
+        "position",
+        json.dumps(
+            asdict(
+                Position(
+                    date="2026-03-29T05:15:00+00:00",
+                    driver_number=1,
+                    meeting_key=1,
+                    position=1,
+                    session_key=2,
+                )
+            )
+        ).encode(),
+    )
+    assert state.drivers[1].interval == 1.2
+    assert state.drivers[1].position == 1
+    assert state.clock.current_lap == 5
+
+
+def test_race_control_updates_race_state_and_is_not_stored() -> None:
+    """A flag message folds into the session clock and is not written to SQLite."""
+    store = MessageStore()
+    state = _race_state()
+    subscriber = _subscriber(_grid(), store, state)
+    subscriber._update_live_grid("race_control", json.dumps(asdict(_race_control())).encode())
+    assert state.clock.flag == "YELLOW"
+    assert _stored(store) == []
+
+
+def test_race_control_does_not_emit_a_timing_event() -> None:
+    """A race-control message does not replace the latest timing-tower snapshot."""
+    grid = _grid()
+    state = _race_state()
+    subscriber = _subscriber(grid, race_state=state)
+    subscriber.publish_grid_snapshot("2026-03-29T06:00:00+00:00")
+    latest = subscriber._latest_formatted_live_grid
+    subscriber._on_message("race_control", json.dumps(asdict(_race_control())).encode())
+    assert subscriber._latest_formatted_live_grid is latest
+    assert state.clock.flag == "YELLOW"
