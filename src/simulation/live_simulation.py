@@ -1,7 +1,7 @@
 """Replay historical race messages from a given start at a chosen speed."""
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from src.historical.interval import Interval
@@ -9,6 +9,7 @@ from src.historical.lap import Lap
 from src.historical.overtake import Overtake
 from src.historical.pit import Pit
 from src.historical.position import Position
+from src.historical.race_control import RaceControl
 from src.historical.stint import Stint
 from src.simulation.mqtt_client import MqttClient
 from src.simulation.publisher import (
@@ -17,13 +18,14 @@ from src.simulation.publisher import (
     OvertakePublisher,
     PitPublisher,
     PositionPublisher,
+    RaceControlPublisher,
     StintPublisher,
 )
 
 
 @dataclass(frozen=True)
 class HistoricalPayload:
-    """Interval, lap, position, overtake, pit, and stint rows loaded for one replay."""
+    """Interval, lap, position, overtake, pit, stint, and race-control rows for one replay."""
 
     intervals: list[Interval]
     laps: list[Lap]
@@ -31,6 +33,7 @@ class HistoricalPayload:
     overtakes: list[Overtake]
     pits: list[Pit]
     stints: list[Stint]
+    race_controls: list[RaceControl] = field(default_factory=list)
 
 
 class LiveSimulation:
@@ -45,6 +48,7 @@ class LiveSimulation:
         self._stint_publisher = StintPublisher(payload.stints, payload.laps, mqtt)
         self._lap_publisher = LapPublisher(payload.laps, mqtt)
         self._position_publisher = PositionPublisher(payload.positions, mqtt)
+        self._race_control_publisher = RaceControlPublisher(payload.race_controls, mqtt)
 
     def _use_utc_on_missing_timezone(self, date: datetime) -> datetime:
         return date if date.tzinfo is not None else date.replace(tzinfo=UTC)
@@ -55,6 +59,7 @@ class LiveSimulation:
         timestamps.update(row.date for row in self._payload.pits)
         timestamps.update(row.date_start for row in self._payload.laps)
         timestamps.update(row.date for row in self._payload.positions)
+        timestamps.update(row.date for row in self._payload.race_controls)
         return timestamps
 
     def _generate_datetime_for_each_timestamps_str(
@@ -80,6 +85,7 @@ class LiveSimulation:
         self._pit_publisher.publish(iso_date)
         self._stint_publisher.publish(iso_date)
         self._position_publisher.publish(iso_date)
+        self._race_control_publisher.publish(iso_date)
         self._lap_publisher.publish(iso_date)
 
     def _loop_publish_by_timestamps_schedule(
