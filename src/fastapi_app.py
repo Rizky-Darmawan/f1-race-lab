@@ -7,33 +7,32 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.sse import EventSourceResponse
 
-from src.lap_embedder import LapEmbedder
+from src.message_store import MessageStore
 from src.subscriber import Subscriber
 
 
-def create_app(subscriber: Subscriber) -> FastAPI:
+def create_app(subscriber: Subscriber, store: MessageStore) -> FastAPI:
     """Stream one shared MQTT listener to every client on `/timing`.
 
-    A second task embeds each batch of finished laps. Its database lasts for
-    this process and is removed when the process stops.
+    A second task writes the stored messages to the in-memory database in batches.
+    It is stopped after the listener, then flushes what is left.
     """
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        embedder = LapEmbedder(subscriber.finished_laps)
         listen_task = asyncio.create_task(subscriber.listen())
-        embed_task = asyncio.create_task(embedder.run())
+        store_task = asyncio.create_task(store.run())
         try:
             yield
         finally:
             listen_task.cancel()
-            embed_task.cancel()
-            for task in (listen_task, embed_task):
+            store_task.cancel()
+            for task in (listen_task, store_task):
                 try:
                     await task
                 except asyncio.CancelledError:
                     pass
-            embedder.cleanup_local_db()
+            await store.close()
 
     app = FastAPI(lifespan=lifespan)
 
