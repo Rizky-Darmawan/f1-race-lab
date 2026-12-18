@@ -6,7 +6,7 @@ from src.historical.lap import Lap
 from src.historical.position import Position
 from src.historical.race_control import RaceControl
 from src.race_state.driver_registry import DriverRegistry
-from src.race_state.session_clock import SafetyCarRange, SessionClock
+from src.race_state.session_clock import CautionInterval, SafetyCarPeriod, SessionClock
 from src.reference.driver import Driver
 
 START = datetime(2026, 3, 29, 6, 0, 0, tzinfo=UTC)
@@ -107,7 +107,7 @@ def test_from_history_uses_full_feed_for_total_laps_and_leader_lap_before_start(
     assert clock.total_laps == 12
     assert clock.current_lap == 4
     assert clock.flag == "GREEN"
-    assert clock.safety_car_ranges == []
+    assert clock.safety_car_periods == []
 
 
 def test_from_history_replays_race_control_up_to_start() -> None:
@@ -127,7 +127,7 @@ def test_from_history_replays_race_control_up_to_start() -> None:
         _registry(),
     )
     assert clock.flag == "GREEN"
-    assert clock.safety_car_ranges == [SafetyCarRange(kind="SC", start_lap=8, end_lap=10)]
+    assert clock.safety_car_periods == [SafetyCarPeriod(kind="SC", start_lap=8, end_lap=10)]
 
 
 def test_apply_lap_follows_the_driver_in_position_one() -> None:
@@ -170,7 +170,7 @@ def test_safety_car_opens_a_range_and_green_closes_it() -> None:
         )
     )
     assert clock.flag == "SC"
-    assert clock.safety_car_ranges == [SafetyCarRange(kind="SC", start_lap=8, end_lap=None)]
+    assert clock.safety_car_periods == [SafetyCarPeriod(kind="SC", start_lap=8, end_lap=None)]
     clock.apply_race_control(
         _race_control(
             "2026-03-29T06:02:00+00:00",
@@ -179,12 +179,12 @@ def test_safety_car_opens_a_range_and_green_closes_it() -> None:
         )
     )
     assert clock.flag == "SC"
-    assert clock.safety_car_ranges[0].end_lap is None
+    assert clock.safety_car_periods[0].end_lap is None
     clock.apply_race_control(
         _race_control("2026-03-29T06:03:00+00:00", flag="GREEN", lap_number=11)
     )
     assert clock.flag == "GREEN"
-    assert clock.safety_car_ranges == [SafetyCarRange(kind="SC", start_lap=8, end_lap=11)]
+    assert clock.safety_car_periods == [SafetyCarPeriod(kind="SC", start_lap=8, end_lap=11)]
 
 
 def test_virtual_safety_car_opens_and_ending_closes() -> None:
@@ -206,7 +206,7 @@ def test_virtual_safety_car_opens_and_ending_closes() -> None:
         )
     )
     assert clock.flag == "GREEN"
-    assert clock.safety_car_ranges == [SafetyCarRange(kind="VSC", start_lap=4, end_lap=6)]
+    assert clock.safety_car_periods == [SafetyCarPeriod(kind="VSC", start_lap=4, end_lap=6)]
 
 
 def test_red_flag_closes_an_open_range() -> None:
@@ -221,7 +221,7 @@ def test_red_flag_closes_an_open_range() -> None:
     )
     clock.apply_race_control(_race_control("2026-03-29T06:02:00+00:00", flag="RED", lap_number=9))
     assert clock.flag == "RED"
-    assert clock.safety_car_ranges == [SafetyCarRange(kind="SC", start_lap=8, end_lap=9)]
+    assert clock.safety_car_periods == [SafetyCarPeriod(kind="SC", start_lap=8, end_lap=9)]
 
 
 def test_yellow_during_safety_car_does_not_replace_sc() -> None:
@@ -238,3 +238,27 @@ def test_yellow_during_safety_car_does_not_replace_sc() -> None:
         _race_control("2026-03-29T06:02:00+00:00", flag="YELLOW", lap_number=8)
     )
     assert clock.flag == "SC"
+    assert clock.caution_intervals == [
+        CautionInterval(
+            kind="SC",
+            start=datetime(2026, 3, 29, 6, 1, tzinfo=UTC),
+            end=None,
+        )
+    ]
+
+
+def test_yellow_interval_opens_and_green_closes_it() -> None:
+    """A track yellow opens a caution; green closes it so later laps are clear."""
+    clock = SessionClock(total_laps=57)
+    opened = datetime(2026, 3, 29, 6, 1, tzinfo=UTC)
+    closed = datetime(2026, 3, 29, 6, 2, tzinfo=UTC)
+    clock.apply_race_control(_race_control("2026-03-29T06:01:00+00:00", flag="YELLOW"))
+    assert clock.caution_intervals == [CautionInterval(kind="YELLOW", start=opened, end=None)]
+    assert clock.is_caution_during(
+        datetime(2026, 3, 29, 6, 0, 30, tzinfo=UTC),
+        datetime(2026, 3, 29, 6, 1, 30, tzinfo=UTC),
+    )
+    clock.apply_race_control(_race_control("2026-03-29T06:02:00+00:00", flag="GREEN"))
+    assert clock.caution_intervals == [CautionInterval(kind="YELLOW", start=opened, end=closed)]
+    assert not clock.is_caution_during(closed, datetime(2026, 3, 29, 6, 3, tzinfo=UTC))
+    assert clock.is_caution_during(datetime(2026, 3, 29, 6, 1, 30, tzinfo=UTC), closed)

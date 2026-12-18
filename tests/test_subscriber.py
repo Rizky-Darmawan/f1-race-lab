@@ -12,6 +12,7 @@ from src.historical.position import Position
 from src.historical.race_control import RaceControl
 from src.message_store import TABLES, MessageStore
 from src.race_state.driver_registry import DriverRegistry, DriverRow
+from src.race_state.lap_pace import LapPace
 from src.race_state.race_state import RaceState
 from src.race_state.session_clock import SessionClock
 from src.subscriber import Subscriber
@@ -26,6 +27,7 @@ def _race_state() -> RaceState:
             }
         ),
         SessionClock(total_laps=57, current_lap=3),
+        LapPace(),
     )
 
 
@@ -274,7 +276,7 @@ def test_format_live_grid_shows_the_leaders_lap_and_gaps_behind() -> None:
 
 def test_format_live_grid_is_empty_without_drivers() -> None:
     """An empty registry publishes no lap and no rows."""
-    state = RaceState(DriverRegistry({}), SessionClock(total_laps=57, current_lap=4))
+    state = RaceState(DriverRegistry({}), SessionClock(total_laps=57, current_lap=4), LapPace())
     tower = _subscriber(race_state=state)._format_live_grid("2026-03-29T05:14:04+00:00")
     assert tower == {"at": "2026-03-29T05:14:04+00:00", "lap": None, "rows": []}
 

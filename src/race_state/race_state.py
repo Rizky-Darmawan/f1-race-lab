@@ -8,6 +8,7 @@ from src.historical.lap import Lap, LapData
 from src.historical.position import Position, PositionData
 from src.historical.race_control import RaceControl, RaceControlData
 from src.race_state.driver_registry import DriverRegistry
+from src.race_state.lap_pace import LapPace
 from src.race_state.session_clock import SessionClock
 from src.reference.driver import DriverData
 
@@ -18,15 +19,16 @@ _RACE_CONTROL_TOPIC = "race_control"
 
 
 class RaceState:
-    """Hold the driver registry and session clock, and fold in live messages."""
+    """Hold the driver registry, session clock, and lap pace, and fold in live messages."""
 
-    def __init__(self, drivers: DriverRegistry, clock: SessionClock) -> None:
+    def __init__(self, drivers: DriverRegistry, clock: SessionClock, pace: LapPace) -> None:
         self.drivers = drivers
         self.clock = clock
+        self.pace = pace
 
     @classmethod
     def create(cls, session_key: int, start: datetime) -> RaceState:
-        """Seed both snapshots from OpenF1 rows at or before ``start``."""
+        """Seed the registry, clock, and lap pace from rows at or before ``start``."""
         start = start if start.tzinfo is not None else start.replace(tzinfo=UTC)
         drivers = DriverData(session_key).construct_drivers_from_api()
         positions = PositionData(session_key).construct_positions_from_api()
@@ -35,18 +37,23 @@ class RaceState:
         race_controls = RaceControlData(session_key).construct_race_controls_from_api()
         registry = DriverRegistry.from_history(drivers, positions, intervals, start)
         clock = SessionClock.from_history(laps, race_controls, start, registry)
-        return cls(registry, clock)
+        pace = LapPace.from_history(laps, positions, clock, start)
+        return cls(registry, clock, pace)
 
     def apply(self, topic: str, message: dict[str, Any]) -> None:
-        """Forward a live message to the registry or the session clock."""
+        """Forward a live message to the registry, the session clock, or the lap pace."""
         if topic == _POSITION_TOPIC:
-            self.drivers.apply_position(Position(**message))
+            position = Position(**message)
+            self.drivers.apply_position(position)
+            self.pace.apply_position(position)
             return
         if topic == _INTERVAL_TOPIC:
             self.drivers.apply_interval(Interval(**message))
             return
         if topic == _LAP_TOPIC:
-            self.clock.apply_lap(Lap(**message), self.drivers)
+            lap = Lap(**message)
+            self.clock.apply_lap(lap, self.drivers)
+            self.pace.apply_lap(lap, self.clock)
             return
         if topic == _RACE_CONTROL_TOPIC:
             self.clock.apply_race_control(RaceControl(**message))

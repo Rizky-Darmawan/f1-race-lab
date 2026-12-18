@@ -6,9 +6,10 @@ from src.historical.interval import Interval, IntervalData
 from src.historical.lap import Lap, LapData
 from src.historical.position import Position, PositionData
 from src.historical.race_control import RaceControl, RaceControlData
-from src.race_state.driver_registry import DriverRow
+from src.race_state.driver_registry import DriverRegistry, DriverRow
+from src.race_state.lap_pace import LapPace, SectorSplits, SplitFlags
 from src.race_state.race_state import RaceState
-from src.race_state.session_clock import SafetyCarRange
+from src.race_state.session_clock import SafetyCarPeriod, SessionClock
 from src.reference.driver import Driver, DriverData
 
 START = datetime(2026, 3, 29, 6, 0, 0, tzinfo=UTC)
@@ -51,17 +52,26 @@ def _interval(date: str, driver_number: int, interval: float) -> Interval:
     )
 
 
-def _lap(date_start: str, driver_number: int, lap_number: int) -> Lap:
+def _lap(
+    date_start: str,
+    driver_number: int,
+    lap_number: int,
+    *,
+    lap_duration: float | None = None,
+    duration_sector_1: float | None = None,
+    duration_sector_2: float | None = None,
+    duration_sector_3: float | None = None,
+) -> Lap:
     return Lap(
         date_start=date_start,
         driver_number=driver_number,
-        duration_sector_1=None,
-        duration_sector_2=None,
-        duration_sector_3=None,
+        duration_sector_1=duration_sector_1,
+        duration_sector_2=duration_sector_2,
+        duration_sector_3=duration_sector_3,
         i1_speed=None,
         i2_speed=None,
         is_pit_out_lap=False,
-        lap_duration=None,
+        lap_duration=lap_duration,
         lap_number=lap_number,
         meeting_key=1,
         segments_sector_1=None,
@@ -149,7 +159,7 @@ def test_create_seeds_registry_and_clock_from_history(monkeypatch) -> None:
     assert state.clock.current_lap == 4
     assert state.clock.total_laps == 12
     assert state.clock.flag == "GREEN"
-    assert state.clock.safety_car_ranges == [SafetyCarRange(kind="SC", start_lap=3, end_lap=5)]
+    assert state.clock.safety_car_periods == [SafetyCarPeriod(kind="SC", start_lap=3, end_lap=5)]
 
 
 def test_apply_forwards_position_interval_lap_and_race_control(monkeypatch) -> None:
@@ -240,3 +250,123 @@ def test_apply_forwards_position_interval_lap_and_race_control(monkeypatch) -> N
     assert state.drivers[44].interval == 0.4
     assert state.clock.current_lap == 5
     assert state.clock.flag == "YELLOW"
+
+
+def _lap_message(
+    driver_number: int,
+    lap_number: int,
+    date_start: str,
+    lap_duration: float | None,
+) -> dict:
+    sector = 30.0 if lap_duration is not None else None
+    return {
+        "date_start": date_start,
+        "driver_number": driver_number,
+        "duration_sector_1": sector,
+        "duration_sector_2": sector,
+        "duration_sector_3": sector,
+        "i1_speed": None,
+        "i2_speed": None,
+        "is_pit_out_lap": False,
+        "lap_duration": lap_duration,
+        "lap_number": lap_number,
+        "meeting_key": 1,
+        "segments_sector_1": None,
+        "segments_sector_2": None,
+        "segments_sector_3": None,
+        "session_key": 2,
+        "st_speed": None,
+    }
+
+
+def test_apply_appends_a_finished_lap_and_uses_the_new_order() -> None:
+    """A finished lap joins the pace list, and a later pass changes who is ahead."""
+    state = RaceState(
+        DriverRegistry(
+            {
+                1: DriverRow(1, "VER", "Max Verstappen", "Red Bull Racing", 2, 0.0),
+                44: DriverRow(44, "HAM", "Lewis Hamilton", "Ferrari", 1, 0.0),
+            }
+        ),
+        SessionClock(total_laps=57),
+        LapPace(),
+    )
+    state.apply("lap", _lap_message(1, 1, "2026-03-29T06:01:00+00:00", None))
+    assert state.pace.laps == []
+    state.apply(
+        "position",
+        {
+            "date": "2026-03-29T06:01:00+00:00",
+            "driver_number": 1,
+            "meeting_key": 1,
+            "position": 1,
+            "session_key": 2,
+        },
+    )
+    state.apply(
+        "position",
+        {
+            "date": "2026-03-29T06:01:00+00:00",
+            "driver_number": 44,
+            "meeting_key": 1,
+            "position": 2,
+            "session_key": 2,
+        },
+    )
+    for lap_number in range(1, 4):
+        minute = lap_number
+        state.apply("lap", _lap_message(1, lap_number, f"2026-03-29T06:0{minute}:00+00:00", 90))
+        state.apply("lap", _lap_message(44, lap_number, f"2026-03-29T06:1{minute}:00+00:00", 90))
+    leader = [row for row in state.pace.laps if row.driver_number == 1][-1]
+    behind = [row for row in state.pace.laps if row.driver_number == 44][-1]
+    assert leader.lap_number == 3
+    assert leader.is_valid_push_lap
+    assert leader.sector_deltas_to_ahead == SectorSplits(None, None, None)
+    assert behind.sector_deltas_to_leader == SectorSplits(0, 0, 0)
+    assert behind.sector_deltas_to_ahead == SectorSplits(0, 0, 0)
+
+
+def test_create_seeds_pace_from_finished_laps_before_start(monkeypatch) -> None:
+    """Keep finished laps at or before start and leave later finishes out of the list."""
+    monkeypatch.setattr(
+        DriverData,
+        "construct_drivers_from_api",
+        lambda self: [_driver(44, "Lewis Hamilton", "HAM", "Ferrari")],
+    )
+    monkeypatch.setattr(
+        PositionData,
+        "construct_positions_from_api",
+        lambda self: [_position("2026-03-29T05:10:00+00:00", 44, 1)],
+    )
+    monkeypatch.setattr(IntervalData, "construct_intervals_from_api", lambda self: [])
+    monkeypatch.setattr(
+        LapData,
+        "construct_laps_from_api",
+        lambda self: [
+            _lap("2026-03-29T05:10:00+00:00", 44, 3),
+            _lap(
+                "2026-03-29T05:13:00+00:00",
+                44,
+                4,
+                lap_duration=90,
+                duration_sector_1=30,
+                duration_sector_2=30,
+                duration_sector_3=30,
+            ),
+            _lap(
+                "2026-03-29T06:10:00+00:00",
+                44,
+                5,
+                lap_duration=91,
+                duration_sector_1=30,
+                duration_sector_2=30,
+                duration_sector_3=31,
+            ),
+        ],
+    )
+    monkeypatch.setattr(RaceControlData, "construct_race_controls_from_api", lambda self: [])
+    state = RaceState.create(11253, START)
+    assert [row.lap_number for row in state.pace.laps] == [4]
+    assert state.pace.laps[0].is_valid_push_lap
+    assert state.pace.laps[0].is_personal_best == SplitFlags(True, True, True, True)
+    assert state.pace.laps[0].is_session_best == SplitFlags(True, True, True, True)
