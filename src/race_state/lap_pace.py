@@ -408,6 +408,23 @@ class LapPace:
         """Remember this driver's order for the car ahead on later laps."""
         self._pace_measures.update_driver_position(position.driver_number, position.position)
 
+    def valid_push_durations(
+        self,
+        driver_number: int,
+        lap_start: int,
+        lap_end: int,
+    ) -> list[float]:
+        """Return valid push-lap durations for this driver in the inclusive lap range."""
+        if lap_end < lap_start:
+            return []
+        return [
+            lap.lap_duration
+            for lap in self._finished_laps
+            if lap.driver_number == driver_number
+            and lap.valid
+            and lap_start <= lap.lap_number <= lap_end
+        ]
+
     def apply_lap(self, lap: Lap, clock: SessionClock) -> None:
         """Append a finished lap, and open a stint when a new out-lap appears."""
         driver = lap.driver_number

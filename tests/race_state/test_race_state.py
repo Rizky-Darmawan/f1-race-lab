@@ -6,10 +6,12 @@ from src.historical.interval import Interval, IntervalData
 from src.historical.lap import Lap, LapData
 from src.historical.position import Position, PositionData
 from src.historical.race_control import RaceControl, RaceControlData
+from src.historical.stint import Stint, StintData
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace, SectorSplits, SplitFlags
 from src.race_state.race_state import RaceState
 from src.race_state.session_clock import SafetyCarPeriod, SessionClock
+from src.race_state.tyre_state import ActiveTyre, TyreState
 from src.reference.driver import Driver, DriverData
 
 START = datetime(2026, 3, 29, 6, 0, 0, tzinfo=UTC)
@@ -82,6 +84,27 @@ def _lap(
     )
 
 
+def _stint(
+    driver_number: int,
+    stint_number: int,
+    lap_start: int,
+    lap_end: int,
+    *,
+    compound: str = "SOFT",
+    tyre_age_at_start: int = 0,
+) -> Stint:
+    return Stint(
+        compound=compound,
+        driver_number=driver_number,
+        lap_end=lap_end,
+        lap_start=lap_start,
+        meeting_key=1,
+        session_key=2,
+        stint_number=stint_number,
+        tyre_age_at_start=tyre_age_at_start,
+    )
+
+
 def _race_control(
     date: str,
     *,
@@ -147,6 +170,7 @@ def test_create_seeds_registry_and_clock_from_history(monkeypatch) -> None:
             _race_control("2026-03-29T05:30:00+00:00", flag="GREEN", lap_number=5),
         ],
     )
+    monkeypatch.setattr(StintData, "construct_stints_from_api", lambda self: [])
     state = RaceState.create(11253, START)
     assert state.drivers[1] == DriverRow(
         driver_number=1,
@@ -187,6 +211,7 @@ def test_apply_forwards_position_interval_lap_and_race_control(monkeypatch) -> N
         lambda self: [_lap("2026-03-29T05:13:00+00:00", 44, 3)],
     )
     monkeypatch.setattr(RaceControlData, "construct_race_controls_from_api", lambda self: [])
+    monkeypatch.setattr(StintData, "construct_stints_from_api", lambda self: [])
     state = RaceState.create(11253, START)
     state.apply(
         "position",
@@ -290,6 +315,7 @@ def test_apply_appends_a_finished_lap_and_uses_the_new_order() -> None:
         ),
         SessionClock(total_laps=57),
         LapPace(),
+        TyreState(),
     )
     state.apply("lap", _lap_message(1, 1, "2026-03-29T06:01:00+00:00", None))
     assert state.pace.laps == []
@@ -365,8 +391,99 @@ def test_create_seeds_pace_from_finished_laps_before_start(monkeypatch) -> None:
         ],
     )
     monkeypatch.setattr(RaceControlData, "construct_race_controls_from_api", lambda self: [])
+    monkeypatch.setattr(StintData, "construct_stints_from_api", lambda self: [])
     state = RaceState.create(11253, START)
     assert [row.lap_number for row in state.pace.laps] == [4]
     assert state.pace.laps[0].is_valid_push_lap
     assert state.pace.laps[0].is_personal_best == SplitFlags(True, True, True, True)
     assert state.pace.laps[0].is_session_best == SplitFlags(True, True, True, True)
+
+
+def test_create_seeds_tyres_from_stints_before_start(monkeypatch) -> None:
+    """Keep dated stint snapshots at or before start and leave later finishes out."""
+    monkeypatch.setattr(
+        DriverData,
+        "construct_drivers_from_api",
+        lambda self: [_driver(44, "Lewis Hamilton", "HAM", "Ferrari")],
+    )
+    monkeypatch.setattr(
+        PositionData,
+        "construct_positions_from_api",
+        lambda self: [_position("2026-03-29T05:10:00+00:00", 44, 1)],
+    )
+    monkeypatch.setattr(IntervalData, "construct_intervals_from_api", lambda self: [])
+    monkeypatch.setattr(
+        LapData,
+        "construct_laps_from_api",
+        lambda self: [
+            _lap(
+                "2026-03-29T05:13:00+00:00",
+                44,
+                4,
+                lap_duration=90,
+                duration_sector_1=30,
+                duration_sector_2=30,
+                duration_sector_3=30,
+            ),
+            _lap(
+                "2026-03-29T06:10:00+00:00",
+                44,
+                5,
+                lap_duration=91,
+                duration_sector_1=30,
+                duration_sector_2=30,
+                duration_sector_3=31,
+            ),
+        ],
+    )
+    monkeypatch.setattr(RaceControlData, "construct_race_controls_from_api", lambda self: [])
+    monkeypatch.setattr(
+        StintData,
+        "construct_stints_from_api",
+        lambda self: [
+            _stint(44, 1, 1, 4, compound="MEDIUM", tyre_age_at_start=3),
+            _stint(44, 1, 1, 5, compound="MEDIUM", tyre_age_at_start=3),
+        ],
+    )
+    state = RaceState.create(11253, START)
+    assert state.tyres.active_stint[44] == ActiveTyre(
+        driver_number=44,
+        compound="MEDIUM",
+        stint_number=1,
+        current_tyre_age=7,
+    )
+    assert state.tyres.completed_stints == []
+
+
+def test_apply_stint_updates_active_tyre_state() -> None:
+    """A live stint message, including the publisher date, updates the active tyre."""
+    state = RaceState(
+        DriverRegistry(
+            {
+                1: DriverRow(1, "VER", "Max Verstappen", "Red Bull Racing", 1, 0.0),
+            }
+        ),
+        SessionClock(total_laps=57),
+        LapPace(),
+        TyreState(),
+    )
+    state.apply(
+        "stint",
+        {
+            "compound": "SOFT",
+            "driver_number": 1,
+            "lap_end": 1,
+            "lap_start": 1,
+            "meeting_key": 1,
+            "session_key": 2,
+            "stint_number": 1,
+            "tyre_age_at_start": 0,
+            "date": "2026-03-29T06:01:00+00:00",
+        },
+    )
+    assert state.tyres.active_stint[1] == ActiveTyre(
+        driver_number=1,
+        compound="SOFT",
+        stint_number=1,
+        current_tyre_age=1,
+    )

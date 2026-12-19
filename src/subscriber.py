@@ -89,6 +89,7 @@ class Subscriber:
         at = payload.get("date", "")
         at = at if isinstance(at, str) else ""
         self._store.put(_STINT_TOPIC, payload)
+        self._apply_race_state(_STINT_TOPIC, payload)
         return at
 
     def _apply_race_control(self, raw: bytes | bytearray) -> str:
