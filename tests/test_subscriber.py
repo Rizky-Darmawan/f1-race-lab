@@ -13,6 +13,7 @@ from src.historical.race_control import RaceControl
 from src.message_store import TABLES, MessageStore
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace
+from src.race_state.pit_state import PitState
 from src.race_state.race_state import RaceState
 from src.race_state.session_clock import SessionClock
 from src.race_state.tyre_state import ActiveTyre, TyreState
@@ -30,6 +31,7 @@ def _race_state() -> RaceState:
         SessionClock(total_laps=57, current_lap=3),
         LapPace(),
         TyreState(),
+        PitState(),
     )
 
 
@@ -283,6 +285,7 @@ def test_format_live_grid_is_empty_without_drivers() -> None:
         SessionClock(total_laps=57, current_lap=4),
         LapPace(),
         TyreState(),
+        PitState(),
     )
     tower = _subscriber(race_state=state)._format_live_grid("2026-03-29T05:14:04+00:00")
     assert tower == {"at": "2026-03-29T05:14:04+00:00", "lap": None, "rows": []}
@@ -397,6 +400,32 @@ def test_live_topics_are_forwarded_to_race_state() -> None:
     assert state.drivers[1].interval == 1.2
     assert state.drivers[1].position == 1
     assert state.clock.current_lap == 5
+
+
+def test_pit_updates_race_state_and_is_stored() -> None:
+    """A pit message folds into pit state and is written to SQLite."""
+    store = MessageStore()
+    state = _race_state()
+    subscriber = _subscriber(store, state)
+    subscriber._update_live_grid(
+        "pit",
+        json.dumps(
+            asdict(
+                Pit(
+                    date="2026-03-29T05:15:03+00:00",
+                    driver_number=1,
+                    lane_duration=21.4,
+                    lap_number=4,
+                    meeting_key=1,
+                    pit_duration=24.1,
+                    session_key=2,
+                    stop_duration=2.3,
+                )
+            )
+        ).encode(),
+    )
+    assert state.pits.session_pit_loss_baseline == 24.1
+    assert [table for table, _ in _stored(store)] == ["pit"]
 
 
 def test_stint_updates_race_state_and_is_stored() -> None:

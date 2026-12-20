@@ -82,6 +82,7 @@ class Subscriber:
         payload = json.loads(raw)
         pit = Pit(**payload)
         self._store.put(_PIT_TOPIC, payload)
+        self._apply_race_state(_PIT_TOPIC, payload)
         return pit.date
 
     def _apply_stint(self, raw: bytes | bytearray) -> str:

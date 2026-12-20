@@ -41,11 +41,17 @@ def _position(date: str, driver_number: int, position: int) -> Position:
     )
 
 
-def _interval(date: str, driver_number: int, interval: float | None) -> Interval:
+def _interval(
+    date: str,
+    driver_number: int,
+    interval: float | None,
+    gap_to_leader: float | None = None,
+) -> Interval:
+    gap = interval if gap_to_leader is None else gap_to_leader
     return Interval(
         date=date,
         driver_number=driver_number,
-        gap_to_leader=interval if interval is not None else 0.0,
+        gap_to_leader=gap,  # type: ignore[arg-type]
         interval=interval,  # type: ignore[arg-type]
         meeting_key=1,
         session_key=2,
@@ -82,10 +88,12 @@ def test_from_history_keeps_identity_and_latest_order_before_start() -> None:
         team_name="Red Bull Racing",
         position=2,
         interval=0.8,
+        gap_to_leader=0.8,
     )
     assert registry[44].name_acronym == "HAM"
     assert registry[44].position == 1
     assert registry[44].interval == 0.0
+    assert registry[44].gap_to_leader == 0.0
 
 
 def test_from_history_defaults_missing_position_and_interval_to_zero() -> None:
@@ -98,6 +106,7 @@ def test_from_history_defaults_missing_position_and_interval_to_zero() -> None:
     )
     assert registry[63].position == 0
     assert registry[63].interval == 0.0
+    assert registry[63].gap_to_leader == 0.0
 
 
 def test_from_history_skips_a_null_interval() -> None:
@@ -129,6 +138,32 @@ def test_apply_interval_ignores_a_null_gap() -> None:
     assert registry[1].interval == 0.8
     registry.apply_interval(_interval("2026-03-29T06:02:00+00:00", 1, 1.2))
     assert registry[1].interval == 1.2
+    assert registry[1].gap_to_leader == 1.2
+
+
+def test_from_history_keeps_the_latest_numeric_gap_to_leader() -> None:
+    """Seed gap to the leader from the newest numeric interval row at or before start."""
+    registry = DriverRegistry.from_history(
+        [_driver(1, "Max Verstappen", "VER", "Red Bull Racing")],
+        [],
+        [
+            _interval("2026-03-29T05:10:00+00:00", 1, 0.4, gap_to_leader=1.5),
+            _interval("2026-03-29T05:14:00+00:00", 1, 0.8, gap_to_leader=2.1),
+            _interval("2026-03-29T06:10:00+00:00", 1, 2.0, gap_to_leader=4.0),
+        ],
+        START,
+    )
+    assert registry[1].gap_to_leader == 2.1
+
+
+def test_apply_interval_keeps_gap_to_leader_when_the_new_value_is_null() -> None:
+    """A null gap to the leader leaves the last numeric value in place."""
+    registry = _registry()
+    registry.apply_interval(_interval("2026-03-29T06:01:00+00:00", 1, 0.8, gap_to_leader=3.4))
+    registry.apply_interval(_interval("2026-03-29T06:02:00+00:00", 1, None, gap_to_leader=None))
+    assert registry[1].gap_to_leader == 3.4
+    registry.apply_interval(_interval("2026-03-29T06:03:00+00:00", 1, 1.1, gap_to_leader=3.9))
+    assert registry[1].gap_to_leader == 3.9
 
 
 def test_unknown_driver_is_not_added() -> None:
