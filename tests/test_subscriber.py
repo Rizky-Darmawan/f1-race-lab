@@ -13,8 +13,10 @@ from src.historical.race_control import RaceControl
 from src.message_store import TABLES, MessageStore
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace
+from src.race_state.pit_state import PitState
 from src.race_state.race_state import RaceState
 from src.race_state.session_clock import SessionClock
+from src.race_state.tyre_state import ActiveTyre, TyreState
 from src.subscriber import Subscriber
 
 
@@ -28,6 +30,8 @@ def _race_state() -> RaceState:
         ),
         SessionClock(total_laps=57, current_lap=3),
         LapPace(),
+        TyreState(),
+        PitState(),
     )
 
 
@@ -276,7 +280,13 @@ def test_format_live_grid_shows_the_leaders_lap_and_gaps_behind() -> None:
 
 def test_format_live_grid_is_empty_without_drivers() -> None:
     """An empty registry publishes no lap and no rows."""
-    state = RaceState(DriverRegistry({}), SessionClock(total_laps=57, current_lap=4), LapPace())
+    state = RaceState(
+        DriverRegistry({}),
+        SessionClock(total_laps=57, current_lap=4),
+        LapPace(),
+        TyreState(),
+        PitState(),
+    )
     tower = _subscriber(race_state=state)._format_live_grid("2026-03-29T05:14:04+00:00")
     assert tower == {"at": "2026-03-29T05:14:04+00:00", "lap": None, "rows": []}
 
@@ -390,6 +400,62 @@ def test_live_topics_are_forwarded_to_race_state() -> None:
     assert state.drivers[1].interval == 1.2
     assert state.drivers[1].position == 1
     assert state.clock.current_lap == 5
+
+
+def test_pit_updates_race_state_and_is_stored() -> None:
+    """A pit message folds into pit state and is written to SQLite."""
+    store = MessageStore()
+    state = _race_state()
+    subscriber = _subscriber(store, state)
+    subscriber._update_live_grid(
+        "pit",
+        json.dumps(
+            asdict(
+                Pit(
+                    date="2026-03-29T05:15:03+00:00",
+                    driver_number=1,
+                    lane_duration=21.4,
+                    lap_number=4,
+                    meeting_key=1,
+                    pit_duration=24.1,
+                    session_key=2,
+                    stop_duration=2.3,
+                )
+            )
+        ).encode(),
+    )
+    assert state.pits.session_pit_loss_baseline == 24.1
+    assert [table for table, _ in _stored(store)] == ["pit"]
+
+
+def test_stint_updates_race_state_and_is_stored() -> None:
+    """A stint message folds into tyre state and is written to SQLite."""
+    store = MessageStore()
+    state = _race_state()
+    subscriber = _subscriber(store, state)
+    subscriber._update_live_grid(
+        "stint",
+        json.dumps(
+            {
+                "compound": "SOFT",
+                "driver_number": 1,
+                "lap_end": 5,
+                "lap_start": 1,
+                "meeting_key": 1,
+                "session_key": 2,
+                "stint_number": 2,
+                "tyre_age_at_start": 6,
+                "date": "2026-03-29T05:15:04+00:00",
+            }
+        ).encode(),
+    )
+    assert state.tyres.active_stint[1] == ActiveTyre(
+        driver_number=1,
+        compound="SOFT",
+        stint_number=2,
+        current_tyre_age=11,
+    )
+    assert [table for table, _ in _stored(store)] == ["stint"]
 
 
 def test_race_control_updates_race_state_and_is_not_stored() -> None:

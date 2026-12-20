@@ -82,6 +82,7 @@ class Subscriber:
         payload = json.loads(raw)
         pit = Pit(**payload)
         self._store.put(_PIT_TOPIC, payload)
+        self._apply_race_state(_PIT_TOPIC, payload)
         return pit.date
 
     def _apply_stint(self, raw: bytes | bytearray) -> str:
@@ -89,6 +90,7 @@ class Subscriber:
         at = payload.get("date", "")
         at = at if isinstance(at, str) else ""
         self._store.put(_STINT_TOPIC, payload)
+        self._apply_race_state(_STINT_TOPIC, payload)
         return at
 
     def _apply_race_control(self, raw: bytes | bytearray) -> str:
