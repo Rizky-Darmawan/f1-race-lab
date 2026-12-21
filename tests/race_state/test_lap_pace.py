@@ -5,7 +5,7 @@ import pytest
 from src.historical.lap import Lap
 from src.historical.position import Position
 from src.historical.race_control import RaceControl
-from src.race_state.lap_pace import LapPace, SectorSplits, SplitFlags
+from src.race_state.lap_pace import FinishedLap, LapPace, SectorSplits, SplitFlags
 from src.race_state.session_clock import SessionClock
 
 _CLEAR = SplitFlags(False, False, False, False)
@@ -315,3 +315,57 @@ def test_sector_deltas_use_the_last_three_valid_sectors() -> None:
     assert updated.driver_number == 44
     assert updated.sector_deltas_to_leader == SectorSplits(4, 4, 2)
     assert updated.sector_deltas_to_ahead == SectorSplits(2, 2, 1)
+
+
+def test_finished_laps_for_returns_times_sectors_and_stint() -> None:
+    """The public read copies duration, sectors, validity, and the current stint id."""
+    pace = LapPace()
+    clock = _clock()
+    pace.apply_lap(_lap(_at(1), 1, 1, 90, sector_1=29, sector_2=31, sector_3=30), clock)
+    pace.apply_lap(_lap(_at(2), 44, 1, 91, sector_1=30, sector_2=31, sector_3=30), clock)
+    pace.apply_lap(_lap(_at(3), 1, 2, 88, sector_1=28, sector_2=30, sector_3=30), clock)
+    assert pace.get_finished_laps_of_driver(1) == [
+        FinishedLap(1, 1, 1, 90, 29, 31, 30, True),
+        FinishedLap(1, 2, 1, 88, 28, 30, 30, True),
+    ]
+    assert pace.get_finished_laps_of_driver(44) == [
+        FinishedLap(44, 1, 1, 91, 30, 31, 30, True),
+    ]
+    assert pace.get_finished_laps_of_driver(16) == []
+
+
+def test_finished_laps_for_marks_a_patched_pit_in_invalid() -> None:
+    """After the out-lap arrives, the previous lap is no longer a valid push lap."""
+    pace = LapPace()
+    clock = _clock()
+    pace.apply_lap(_lap(_at(1), 1, 1, 90), clock)
+    pace.apply_lap(_lap(_at(2), 1, 2, 70), clock)
+    assert pace.get_finished_laps_of_driver(1)[-1].valid
+    pace.apply_lap(_lap(_at(3), 1, 3, None, pit_out=True), clock)
+    patched = pace.get_finished_laps_of_driver(1)
+    assert [lap.lap_number for lap in patched] == [1, 2]
+    assert patched[0].valid
+    assert not patched[1].valid
+    pace.apply_lap(_lap(_at(4), 1, 3, 120, pit_out=True), clock)
+    out_lap = pace.get_finished_laps_of_driver(1)[-1]
+    assert out_lap.lap_number == 3
+    assert out_lap.stint_id == 2
+    assert not out_lap.valid
+
+
+def test_finished_laps_for_increments_stint_id_after_an_out_lap() -> None:
+    """Flying laps after a stop belong to the next stint."""
+    pace = LapPace()
+    clock = _clock()
+    pace.apply_lap(_lap(_at(1), 1, 1, 90), clock)
+    pace.apply_lap(_lap(_at(2), 1, 2, 91), clock)
+    pace.apply_lap(_lap(_at(3), 1, 3, None, pit_out=True), clock)
+    pace.apply_lap(_lap(_at(4), 1, 3, 120, pit_out=True), clock)
+    pace.apply_lap(_lap(_at(5), 1, 4, 89), clock)
+    laps = pace.get_finished_laps_of_driver(1)
+    assert [(lap.lap_number, lap.stint_id, lap.valid) for lap in laps] == [
+        (1, 1, True),
+        (2, 1, False),
+        (3, 2, False),
+        (4, 2, True),
+    ]

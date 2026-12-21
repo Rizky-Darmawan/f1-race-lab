@@ -76,6 +76,20 @@ class LapRecord:
     sector_deltas_to_ahead: SectorSplits
 
 
+@dataclass(frozen=True)
+class FinishedLap:
+    """One finished lap's timing, sectors, stint, and current push-lap status."""
+
+    driver_number: int
+    lap_number: int
+    stint_id: int
+    lap_duration: float
+    sector_1: float | None
+    sector_2: float | None
+    sector_3: float | None
+    valid: bool
+
+
 @dataclass
 class _FinishedLap:
     """One finished lap kept so later windows and bests can be rebuilt."""
@@ -88,6 +102,19 @@ class _FinishedLap:
     sector_2: float | None
     sector_3: float | None
     valid: bool
+
+    def snapshot(self) -> FinishedLap:
+        """Copy the current timing facts, including a later pit-in patch."""
+        return FinishedLap(
+            driver_number=self.driver_number,
+            lap_number=self.lap_number,
+            stint_id=self.stint_id,
+            lap_duration=self.lap_duration,
+            sector_1=self.sector_1,
+            sector_2=self.sector_2,
+            sector_3=self.sector_3,
+            valid=self.valid,
+        )
 
 
 class _BestTimes:
@@ -408,7 +435,7 @@ class LapPace:
         """Remember this driver's order for the car ahead on later laps."""
         self._pace_measures.update_driver_position(position.driver_number, position.position)
 
-    def valid_push_durations(
+    def get_valid_push_durations(
         self,
         driver_number: int,
         lap_start: int,
@@ -424,6 +451,10 @@ class LapPace:
             and lap.valid
             and lap_start <= lap.lap_number <= lap_end
         ]
+
+    def get_finished_laps_of_driver(self, driver_number: int) -> list[FinishedLap]:
+        """Return this driver's finished laps, oldest first, with current validity."""
+        return [i.snapshot() for i in self._finished_laps if i.driver_number == driver_number]
 
     def apply_lap(self, lap: Lap, clock: SessionClock) -> None:
         """Append a finished lap, and open a stint when a new out-lap appears."""
