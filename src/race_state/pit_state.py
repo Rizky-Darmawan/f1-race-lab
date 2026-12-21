@@ -188,7 +188,7 @@ class PitState:
         pace: LapPace,
         clock: SessionClock,
     ) -> float | None:
-        clean_times = pace.valid_push_durations(pit.driver_number, 1, in_lap.lap_number - 1)
+        clean_times = pace.get_valid_push_durations(pit.driver_number, 1, in_lap.lap_number - 1)
         if not clean_times:
             return None
         if self._is_lap_in_caution(in_lap, clock) or self._is_lap_in_caution(out_lap, clock):

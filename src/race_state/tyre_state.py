@@ -72,7 +72,7 @@ class TyreState:
     def _close_stint(self, stint: Stint, pace: LapPace) -> None:
         if stint.lap_end is None:
             return
-        clean_times = pace.valid_push_durations(
+        clean_times = pace.get_valid_push_durations(
             stint.driver_number,
             stint.lap_start,
             stint.lap_end - 1,

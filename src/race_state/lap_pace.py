@@ -435,7 +435,7 @@ class LapPace:
         """Remember this driver's order for the car ahead on later laps."""
         self._pace_measures.update_driver_position(position.driver_number, position.position)
 
-    def valid_push_durations(
+    def get_valid_push_durations(
         self,
         driver_number: int,
         lap_start: int,
