@@ -454,11 +454,7 @@ class LapPace:
 
     def get_finished_laps_of_driver(self, driver_number: int) -> list[FinishedLap]:
         """Return this driver's finished laps, oldest first, with current validity."""
-        return [
-            lap.snapshot()
-            for lap in self._finished_laps
-            if lap.driver_number == driver_number
-        ]
+        return [i.snapshot() for i in self._finished_laps if i.driver_number == driver_number]
 
     def apply_lap(self, lap: Lap, clock: SessionClock) -> None:
         """Append a finished lap, and open a stint when a new out-lap appears."""
