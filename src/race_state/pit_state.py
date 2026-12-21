@@ -45,6 +45,15 @@ class RejoinProjection:
     rejoin_traffic_alert: bool
 
 
+@dataclass(frozen=True)
+class PitStop:
+    """One recorded pit-lane visit with its lane time."""
+
+    driver_number: int
+    lap_number: int
+    pit_duration: float
+
+
 @dataclass
 class _FinishedLap:
     """One finished lap kept so a later pit-out can price the stop."""
@@ -71,6 +80,7 @@ class PitState:
 
     def __init__(self) -> None:
         self.session_pit_loss_baseline: float | None = None
+        self.session_median_pit_duration: float | None = None
         self.rejoin_projection: dict[int, RejoinProjection] = {}
         self._pit_durations: list[float] = []
         self._in_out_lap_offsets: list[float] = []
@@ -198,10 +208,13 @@ class PitState:
 
     def _refresh_pit_loss_baseline(self) -> None:
         if not self._pit_durations:
+            self.session_median_pit_duration = None
             self.session_pit_loss_baseline = None
             return
+        median_duration = median(self._pit_durations)
+        self.session_median_pit_duration = median_duration
         offset = median(self._in_out_lap_offsets) if self._in_out_lap_offsets else 0.0
-        self.session_pit_loss_baseline = median(self._pit_durations) + offset
+        self.session_pit_loss_baseline = median_duration + offset
 
     def _project_driver_position(
         self,
@@ -240,6 +253,18 @@ class PitState:
             pit.offset_recorded = True
             if offset is not None:
                 self._in_out_lap_offsets.append(offset)
+
+    def get_pits_of_driver(self, driver_number: int) -> list[PitStop]:
+        """Return this driver's recorded pit stops, oldest first."""
+        return [
+            PitStop(
+                driver_number=pit.driver_number,
+                lap_number=pit.lap_number,
+                pit_duration=pit.pit_duration,
+            )
+            for pit in self._pits
+            if pit.driver_number == driver_number
+        ]
 
     def refresh_driver_projected_position(self, drivers: DriverRegistry, pace: LapPace) -> None:
         """Rebuild every on-track driver's rejoin row from the current gaps."""
