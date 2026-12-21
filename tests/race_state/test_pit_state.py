@@ -6,7 +6,7 @@ from src.historical.lap import Lap
 from src.historical.pit import Pit
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace
-from src.race_state.pit_state import PitState, RejoinProjection
+from src.race_state.pit_state import PitState, PitStop, RejoinProjection
 from src.race_state.race_state import RaceState
 from src.race_state.session_clock import SessionClock
 from src.race_state.tyre_state import TyreState
@@ -128,6 +128,8 @@ def test_baseline_is_none_before_any_pit() -> None:
     drivers = _registry(_row(1, 1, 0.0, "Max Verstappen"))
     pits.refresh_driver_projected_position(drivers, LapPace())
     assert pits.session_pit_loss_baseline is None
+    assert pits.session_median_pit_duration is None
+    assert pits.get_pits_of_driver(1) == []
     assert pits.rejoin_projection[1] == RejoinProjection(1, None, None, False)
 
 
@@ -140,6 +142,29 @@ def test_median_pit_duration_ignores_a_slow_outlier() -> None:
     for duration in (22.0, 22.4, 40.0):
         pits.apply_pit(_pit(_at(10), 1, 8, duration), pace, clock, drivers)
     assert pits.session_pit_loss_baseline == 22.4
+    assert pits.session_median_pit_duration == 22.4
+
+
+def test_get_pits_of_driver_returns_only_that_drivers_stops() -> None:
+    """Keep each recorded stop on the driver who made it, oldest first."""
+    pits = PitState()
+    pace = LapPace()
+    clock = _clock()
+    drivers = _registry(
+        _row(1, 1, 0.0, "Max Verstappen"),
+        _row(44, 2, 5.0, "Lewis Hamilton"),
+    )
+    pits.apply_pit(_pit(_at(10), 1, 8, 22.0), pace, clock, drivers)
+    pits.apply_pit(_pit(_at(11), 44, 9, 23.1), pace, clock, drivers)
+    pits.apply_pit(_pit(_at(12), 1, 20, 21.8), pace, clock, drivers)
+    assert pits.get_pits_of_driver(1) == [
+        PitStop(driver_number=1, lap_number=8, pit_duration=22.0),
+        PitStop(driver_number=1, lap_number=20, pit_duration=21.8),
+    ]
+    assert pits.get_pits_of_driver(44) == [
+        PitStop(driver_number=44, lap_number=9, pit_duration=23.1),
+    ]
+    assert pits.get_pits_of_driver(16) == []
 
 
 def test_in_out_lap_offset_compares_in_and_out_laps_with_clean_pace() -> None:
@@ -156,6 +181,7 @@ def test_in_out_lap_offset_compares_in_and_out_laps_with_clean_pace() -> None:
     _apply_lap(pace, pits, clock, drivers, _lap(_at(8), 44, 5, 112.0, pit_out=True))
     # clean 90; in-lap +20; out-lap +22; minus 22s lane time => offset 20
     assert pits.session_pit_loss_baseline == 42.0
+    assert pits.session_median_pit_duration == 22.0
 
 
 def test_rejoin_gap_adds_the_baseline_to_the_gap_to_leader() -> None:
