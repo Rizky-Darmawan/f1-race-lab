@@ -12,11 +12,13 @@ from datetime import UTC, datetime
 from src.historical.race_control import RaceControl
 
 _CAR_NUMBER = re.compile(r"\bCAR\s*0*(\d+)\b", re.IGNORECASE)
-_TRACK_LIMITS_STRIKE = re.compile(r"\(\s*([1-3])\s*/\s*3\s*\)")
 _BLACK_AND_WHITE = re.compile(r"BLACK\s+AND\s+WHITE\s+FLAG", re.IGNORECASE)
 _TRACK_LIMITS = re.compile(r"TRACK\s+LIMITS", re.IGNORECASE)
+_DELETED = re.compile(r"\bDELETED\b", re.IGNORECASE)
+_INCIDENT = re.compile(r"\bINCIDENT\b", re.IGNORECASE)
+_PENALTY = re.compile(r"\bPENALTY\b", re.IGNORECASE)
 
-_MAX_TRACK_LIMITS_WARNINGS = 3
+_FINAL_TRACK_LIMITS_WARNING = 3
 
 
 def _to_utc(value: str | datetime) -> datetime:
@@ -80,11 +82,14 @@ class PenaltyLedger:
         message = row.message or ""
         if not _TRACK_LIMITS.search(message):
             return None
-        strike = _TRACK_LIMITS_STRIKE.search(message)
-        if strike is not None:
-            return int(strike.group(1))
+        if _INCIDENT.search(message) or _PENALTY.search(message):
+            return None
         if _BLACK_AND_WHITE.search(message):
-            return _MAX_TRACK_LIMITS_WARNINGS
+            return _FINAL_TRACK_LIMITS_WARNING
+        if _DELETED.search(message):
+            return 1
+        if _CAR_NUMBER.search(message):
+            return 1
         return None
 
     def _apply_track_limits_warning(self, driver_number: int, warning: int) -> None:
@@ -92,14 +97,20 @@ class PenaltyLedger:
         if violations is None:
             violations = DriverViolations(driver_number=driver_number)
             self.ledger[driver_number] = violations
-        violations.track_limits_warnings = max(violations.track_limits_warnings, warning)
+        if warning >= _FINAL_TRACK_LIMITS_WARNING:
+            violations.track_limits_warnings = _FINAL_TRACK_LIMITS_WARNING
+            return
+        violations.track_limits_warnings = min(
+            violations.track_limits_warnings + warning,
+            _FINAL_TRACK_LIMITS_WARNING,
+        )
 
     def apply_race_control(self, row: RaceControl) -> None:
         """Apply one race-control message to the ledger."""
-        driver_number = self._extract_driver_number(row)
-        if driver_number is None:
-            return
         warning = self._read_track_limits_warning(row)
         if warning is None:
+            return
+        driver_number = self._extract_driver_number(row)
+        if driver_number is None:
             return
         self._apply_track_limits_warning(driver_number, warning)
