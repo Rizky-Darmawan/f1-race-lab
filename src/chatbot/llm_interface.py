@@ -12,12 +12,14 @@ from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
+from src.chatbot.tool.battle_outlook import get_battle_outlook as read_battle_outlook
 from src.chatbot.tool.pace_and_degs import (
     get_lap_pace_and_degradation as read_pace_and_degradation,
 )
 from src.chatbot.tool.stint_overview import (
     get_tire_and_stint_overview as read_stint_overview,
 )
+from src.chatbot.tool.timing_overview import get_timing_overview as read_timing_overview
 from src.race_state.driver_registry import DriverRow
 from src.race_state.race_state import RaceState
 
@@ -33,6 +35,11 @@ yourself, or wander into unrelated detail.
 
 Use the provided tools to look up race facts. Most of your answers should come from
 tool results rather than guesses.
+
+Use get_timing_overview for race order, driver names, driver numbers, intervals,
+and gaps. Use get_battle_outlook for catch-up questions such as whether one driver
+can close on another. Comment from the current gap, the last few laps of pace, and
+laps remaining. Do not invent a catch percentage.
 
 When the answer compares drivers, laps, stints, or lists several values, put that
 data in a plain-text table. Add a short commentary line before or after the table.
@@ -142,18 +149,62 @@ def build_race_tools(race_state: RaceState) -> list[BaseTool]:
             )
         )
 
-    return [get_tire_and_stint_overview, get_lap_pace_and_degradation]
+    @tool
+    def get_timing_overview(
+        driver_numbers: list[int] | None = None,
+    ) -> str:
+        """Give a grid-wide or subset view of order, names, intervals, and gaps.
 
+        Reads live position and gap fields from race state. ``driver_numbers`` of
+        ``None`` returns every driver currently on the classified grid, sorted by
+        position. Use this to map driver names to numbers before other tools.
 
-def _clean_answer(text: str) -> str:
-    cleaned = _LAP_PREFIX.sub("", text.strip())
-    return cleaned.replace("*", "")
+        Args:
+            driver_numbers: Drivers to include. ``None`` uses the active grid.
+
+        Returns:
+            Per-driver position, full name, acronym, interval to the car ahead,
+            and gap to the leader. The leader interval is ``None``. Invalid
+            inputs return an ``error`` field instead of driver rows.
+        """
+        return json.dumps(read_timing_overview(race_state, driver_numbers))
+
+    @tool
+    def get_battle_outlook(
+        driver_numbers: list[int],
+        last_n_laps: int = 3,
+    ) -> str:
+        """Estimate whether the chasing car can close on current gap and recent pace.
+
+        Reads live order, gaps, and clean-lap pace from race state. The tool
+        decides who is ahead from position. Use this for catch-up questions.
+        ``laps_to_catch`` is gap divided by the recent pace delta when the
+        chaser is quicker. No catch percentage is returned.
+
+        Args:
+            driver_numbers: Exactly two drivers to compare.
+            last_n_laps: How many recent clean laps to average. Defaults to 3.
+
+        Returns:
+            Ahead and chasing drivers, gap in seconds, cars between, recent
+            pace, laps remaining, and a simple catch estimate. Invalid inputs
+            return an ``error`` field. Missing laps or unclassified cars leave
+            derived catch fields as ``None``.
+        """
+        return json.dumps(read_battle_outlook(race_state, driver_numbers, last_n_laps))
+
+    return [
+        get_tire_and_stint_overview,
+        get_lap_pace_and_degradation,
+        get_timing_overview,
+        get_battle_outlook,
+    ]
 
 
 def _final_answer(messages: list[BaseMessage]) -> str:
     for message in reversed(messages):
         if isinstance(message, AIMessage) and not message.tool_calls:
-            return _clean_answer(message.text)
+            return _LAP_PREFIX.sub("", message.text.strip()).replace("*", "")
     raise ValueError("agent result did not include a final assistant message")
 
 

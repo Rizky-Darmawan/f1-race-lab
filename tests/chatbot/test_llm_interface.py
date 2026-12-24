@@ -35,9 +35,11 @@ def _race_state(
     classified: bool = True,
 ) -> RaceState:
     rows = {
-        1: DriverRow(1, "VER", "Max Verstappen", "Red Bull Racing", 2 if classified else 0, 0.4),
-        44: DriverRow(44, "HAM", "Lewis Hamilton", "Ferrari", 1 if classified else 0, 0.0),
-        16: DriverRow(16, "LEC", "Charles Leclerc", "Ferrari", 3 if classified else 0, 1.1),
+        1: DriverRow(
+            1, "VER", "Max Verstappen", "Red Bull Racing", 2 if classified else 0, 0.4, 0.4
+        ),
+        44: DriverRow(44, "HAM", "Lewis Hamilton", "Ferrari", 1 if classified else 0, 0.0, 0.0),
+        16: DriverRow(16, "LEC", "Charles Leclerc", "Ferrari", 3 if classified else 0, 1.1, 1.5),
     }
     return RaceState(
         DriverRegistry(rows),
@@ -145,8 +147,12 @@ def test_tool_wrappers_hide_race_state_and_forward_arguments() -> None:
 
     overview = tools["get_tire_and_stint_overview"]
     pace = tools["get_lap_pace_and_degradation"]
+    timing = tools["get_timing_overview"]
+    battle = tools["get_battle_outlook"]
     assert "race_state" not in overview.args
     assert "race_state" not in pace.args
+    assert "race_state" not in timing.args
+    assert "race_state" not in battle.args
     assert set(overview.args) == {"driver_numbers", "compound_filter"}
     assert set(pace.args) == {
         "driver_numbers",
@@ -154,6 +160,8 @@ def test_tool_wrappers_hide_race_state_and_forward_arguments() -> None:
         "stint_number",
         "include_invalid_laps",
     }
+    assert set(timing.args) == {"driver_numbers"}
+    assert set(battle.args) == {"driver_numbers", "last_n_laps"}
 
     overview_payload = json.loads(overview.invoke({"driver_numbers": [44]}))
     assert overview_payload["drivers"][0]["driver_number"] == 44
@@ -164,6 +172,16 @@ def test_tool_wrappers_hide_race_state_and_forward_arguments() -> None:
     )
     assert pace_payload["drivers"][0]["driver_number"] == 44
     assert [lap["lap_number"] for lap in pace_payload["drivers"][0]["laps"]] == [2, 3]
+
+    timing_payload = json.loads(timing.invoke({}))
+    assert [row["driver_number"] for row in timing_payload["drivers"]] == [44, 1, 16]
+    assert timing_payload["drivers"][0]["interval"] is None
+    assert timing_payload["drivers"][1]["full_name"] == "Max Verstappen"
+
+    battle_payload = json.loads(battle.invoke({"driver_numbers": [1, 44], "last_n_laps": 2}))
+    assert battle_payload["ahead"]["driver_number"] == 44
+    assert battle_payload["chaser"]["driver_number"] == 1
+    assert battle_payload["gap_seconds"] == 0.4
 
 
 def test_memory_keeps_tagged_user_and_assistant_messages(monkeypatch) -> None:
