@@ -65,9 +65,7 @@ class _BattleOutlook:
         low = min(first_driver.position, second_driver.position)
         high = max(first_driver.position, second_driver.position)
         drivers = self._race_state.drivers
-        return sum(
-            1 for row in drivers if row.position >= 1 and low < row.position < high
-        )
+        return sum(1 for row in drivers if row.position >= 1 and low < row.position < high)
 
     def _get_ahead_and_chaser(
         self,
