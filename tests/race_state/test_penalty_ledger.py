@@ -105,7 +105,10 @@ def test_an_incident_about_track_limits_is_not_a_warning() -> None:
             "INCIDENT INVOLVING CAR 27 (HUL) NOTED - MULTIPLE TRACK LIMITS",
         )
     )
-    assert ledger.get(27) is None
+    assert ledger.get(27) == DriverViolations(
+        driver_number=27,
+        active_investigations=["MULTIPLE TRACK LIMITS"],
+    )
 
 
 def test_a_penalty_for_track_limits_is_not_a_warning() -> None:
@@ -241,3 +244,301 @@ def test_from_history_applies_every_message_at_or_before_start() -> None:
         START,
     )
     assert ledger.get(18) == DriverViolations(driver_number=18, track_limits_warnings=2)
+
+
+def test_a_noted_incident_becomes_an_active_investigation() -> None:
+    """An incident noted for a car is kept as that driver's active investigation."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "INCIDENT INVOLVING CAR 46 (OLA) NOTED - WRONG RACING NUMBER",
+        )
+    )
+    assert ledger.get(46) == DriverViolations(
+        driver_number=46,
+        active_investigations=["WRONG RACING NUMBER"],
+    )
+
+
+def test_an_incident_without_a_reason_has_no_description() -> None:
+    """A noted incident with no reason after it is still an active investigation."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "TURN 3 INCIDENT INVOLVING CARS 43 (COL) AND 87 (BEA) NOTED",
+        )
+    )
+    assert ledger.get(43) == DriverViolations(driver_number=43)
+    assert ledger.get(87) == DriverViolations(driver_number=87)
+
+
+def test_an_incident_naming_two_cars_is_held_for_both() -> None:
+    """A shared incident opens an investigation for each car it names."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "TURN 3 INCIDENT INVOLVING CARS 12 (ANT) AND 1 (VER) NOTED - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(12) == DriverViolations(
+        driver_number=12,
+        active_investigations=["CAUSING A COLLISION"],
+    )
+    assert ledger.get(1) == DriverViolations(
+        driver_number=1,
+        active_investigations=["CAUSING A COLLISION"],
+    )
+
+
+def test_an_incident_under_investigation_is_held_open() -> None:
+    """A car placed under investigation is kept as an active investigation."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: INCIDENT INVOLVING CAR 31 (OCO) UNDER INVESTIGATION"
+            " - INACCURATE GRID POSITION",
+        )
+    )
+    assert ledger.get(31) == DriverViolations(
+        driver_number=31,
+        active_investigations=["INACCURATE GRID POSITION"],
+    )
+
+
+def test_the_same_incident_noted_twice_is_only_held_once() -> None:
+    """A noted incident followed by an under-investigation notice counts once."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "TURN 3 INCIDENT INVOLVING CARS 12 (ANT) AND 1 (VER) NOTED - CAUSING A COLLISION",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:06:00+00:00",
+            "FIA STEWARDS: TURN 3 INCIDENT INVOLVING CARS 12 (ANT) AND 1 (VER)"
+            " WILL BE INVESTIGATED AFTER THE RACE - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(12) == DriverViolations(
+        driver_number=12,
+        active_investigations=["CAUSING A COLLISION"],
+    )
+
+
+def test_different_incidents_for_one_driver_are_both_held() -> None:
+    """Two separate incidents leave two active investigations."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "TURN 3 INCIDENT INVOLVING CAR 22 (TSU) NOTED - CAUSING A COLLISION",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:06:00+00:00",
+            "TURN 4 INCIDENT INVOLVING CAR 22 (TSU) NOTED - FORCING ANOTHER DRIVER OFF THE TRACK",
+        )
+    )
+    assert ledger.get(22) == DriverViolations(
+        driver_number=22,
+        active_investigations=["CAUSING A COLLISION", "FORCING ANOTHER DRIVER OFF THE TRACK"],
+    )
+
+
+def test_no_further_action_clears_the_active_investigations() -> None:
+    """A no-further-action message clears that car's active investigations."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "TURN 3 INCIDENT INVOLVING CARS 22 (TSU) AND 18 (STR) NOTED - CAUSING A COLLISION",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:20:00+00:00",
+            "FIA STEWARDS: TURN 3 INCIDENT INVOLVING CARS 22 (TSU) AND 18 (STR) NO FURTHER ACTION"
+            " - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(22) == DriverViolations(driver_number=22)
+    assert ledger.get(18) == DriverViolations(driver_number=18)
+
+
+def test_reviewed_no_further_investigation_clears_the_active_investigations() -> None:
+    """A reviewed incident with no further investigation closes the cars it names."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "TURN 3 INCIDENT INVOLVING CARS 43 (COL) AND 87 (BEA) NOTED",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:20:00+00:00",
+            "FIA STEWARDS: TURN 3 INCIDENT INVOLVING CARS 43 (COL) AND 87 (BEA)"
+            " REVIEWED NO FURTHER INVESTIGATION",
+        )
+    )
+    assert ledger.get(43) == DriverViolations(driver_number=43)
+    assert ledger.get(87) == DriverViolations(driver_number=87)
+
+
+def test_a_resolution_only_clears_the_cars_it_names() -> None:
+    """One car's decision leaves another car's investigation open."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "TURN 3 INCIDENT INVOLVING CARS 43 (COL) AND 87 (BEA) NOTED - CAUSING A COLLISION",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:20:00+00:00",
+            "FIA STEWARDS: INCIDENT INVOLVING CAR 43 (COL) REVIEWED NO FURTHER INVESTIGATION"
+            " - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(43) == DriverViolations(driver_number=43)
+    assert ledger.get(87) == DriverViolations(
+        driver_number=87,
+        active_investigations=["CAUSING A COLLISION"],
+    )
+
+
+def test_an_incident_naming_no_car_is_skipped() -> None:
+    """An incident that names no car cannot be attributed to a driver."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "LAP 1 TURN 2 INCIDENT NOTED - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.ledger == {}
+
+
+def test_an_incident_naming_three_cars_is_held_for_all_of_them() -> None:
+    """A comma-separated list of cars opens an investigation for each one."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "PIT EXIT INCIDENT INVOLVING CARS 31 (OCO), 77 (BOT) AND 20 (MAG) NOTED"
+            " - OVERTAKING UNDER SAFETY CAR",
+        )
+    )
+    for number in (31, 77, 20):
+        assert ledger.get(number) == DriverViolations(
+            driver_number=number,
+            active_investigations=["OVERTAKING UNDER SAFETY CAR"],
+        )
+
+
+def test_an_incident_naming_cars_without_acronyms_is_held_for_all_of_them() -> None:
+    """A car list written as bare numbers is still read as one incident."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "TURN 1 INCIDENT INVOLVING CARS 243 AND 246 NOTED - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(243) == DriverViolations(
+        driver_number=243,
+        active_investigations=["CAUSING A COLLISION"],
+    )
+    assert ledger.get(246) == DriverViolations(
+        driver_number=246,
+        active_investigations=["CAUSING A COLLISION"],
+    )
+
+
+def test_an_incident_after_the_sprint_keeps_only_the_reason() -> None:
+    """A note that an incident is dealt with after the sprint keeps the reason."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: INCIDENT INVOLVING CAR 10 (GAS) WILL BE INVESTIGATED AFTER THE SPRINT"
+            " - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(10) == DriverViolations(
+        driver_number=10,
+        active_investigations=["CAUSING A COLLISION"],
+    )
+
+
+def test_one_resolution_leaves_a_later_incident_open() -> None:
+    """Closing one incident does not close another the same car still has open."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "PIT LANE INCIDENT INVOLVING CAR 4 (NOR) NOTED - UNSAFE RELEASE",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:10:00+00:00",
+            "FIA STEWARDS: PIT LANE INCIDENT INVOLVING CAR 4 (NOR) NO FURTHER ACTION"
+            " - UNSAFE RELEASE",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:20:00+00:00",
+            "TURN 10 INCIDENT INVOLVING CAR 4 (NOR) NOTED - DRIVING UNNECESSARILY SLOWLY",
+        )
+    )
+    assert ledger.get(4) == DriverViolations(
+        driver_number=4,
+        active_investigations=["DRIVING UNNECESSARILY SLOWLY"],
+    )
+
+
+def test_a_resolution_replayed_from_history_closes_the_investigation() -> None:
+    """A noted incident and its later decision replay into no open investigation."""
+    ledger = PenaltyLedger.from_history(
+        [
+            _race_control(
+                "2026-03-29T05:50:00+00:00",
+                "TURN 3 INCIDENT INVOLVING CARS 22 (TSU) AND 18 (STR) NOTED - CAUSING A COLLISION",
+            ),
+            _race_control(
+                "2026-03-29T05:58:00+00:00",
+                "FIA STEWARDS: TURN 3 INCIDENT INVOLVING CARS 22 (TSU) AND 18 (STR)"
+                " NO FURTHER ACTION - CAUSING A COLLISION",
+            ),
+        ],
+        START,
+    )
+    assert ledger.get(22) == DriverViolations(driver_number=22)
+    assert ledger.get(18) == DriverViolations(driver_number=18)
+
+
+def test_an_investigation_still_open_at_start_is_kept() -> None:
+    """An incident with no decision yet is still active after the history replay."""
+    ledger = PenaltyLedger.from_history(
+        [
+            _race_control(
+                "2026-03-29T05:50:00+00:00",
+                "TURN 3 INCIDENT INVOLVING CAR 10 (GAS) NOTED - CAUSING A COLLISION",
+            ),
+        ],
+        START,
+    )
+    assert ledger.get(10) == DriverViolations(
+        driver_number=10,
+        active_investigations=["CAUSING A COLLISION"],
+    )

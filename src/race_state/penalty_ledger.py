@@ -12,11 +12,10 @@ from datetime import UTC, datetime
 from src.historical.race_control import RaceControl
 
 _CAR_NUMBER = re.compile(r"\bCAR\s*0*(\d+)\b", re.IGNORECASE)
-_BLACK_AND_WHITE = re.compile(r"BLACK\s+AND\s+WHITE\s+FLAG", re.IGNORECASE)
-_TRACK_LIMITS = re.compile(r"TRACK\s+LIMITS", re.IGNORECASE)
-_DELETED = re.compile(r"\bDELETED\b", re.IGNORECASE)
-_INCIDENT = re.compile(r"\bINCIDENT\b", re.IGNORECASE)
-_PENALTY = re.compile(r"\bPENALTY\b", re.IGNORECASE)
+_CARS_REFERENCE = re.compile(
+    r"\bCARS?\s+((?:\d+\s*(?:\([^)]*\))?)(?:\s*(?:,|AND)\s*\d+\s*(?:\([^)]*\))?)*)",
+    re.IGNORECASE,
+)
 
 _FINAL_TRACK_LIMITS_WARNING = 3
 
@@ -47,11 +46,137 @@ class DriverViolations:
     penalties: list[PenaltyRecord] = field(default_factory=list)
 
 
+def _violations_for(
+    ledger: dict[int, DriverViolations],
+    driver_number: int,
+) -> DriverViolations:
+    violations = ledger.get(driver_number)
+    if violations is None:
+        violations = DriverViolations(driver_number=driver_number)
+        ledger[driver_number] = violations
+    return violations
+
+
+class _TrackLimits:
+    """Read track-limit warnings out of race-control messages.
+
+    The feed does not publish a strike counter, so a warning is one deleted lap
+    and the black-and-white flag marks the final warning for that car.
+    """
+
+    _BLACK_AND_WHITE = re.compile(r"BLACK\s+AND\s+WHITE\s+FLAG", re.IGNORECASE)
+    _TRACK_LIMITS = re.compile(r"TRACK\s+LIMITS", re.IGNORECASE)
+    _DELETED = re.compile(r"\bDELETED\b", re.IGNORECASE)
+    _INCIDENT = re.compile(r"\bINCIDENT\b", re.IGNORECASE)
+    _PENALTY = re.compile(r"\bPENALTY\b", re.IGNORECASE)
+
+    def __init__(self, ledger: dict[int, DriverViolations]) -> None:
+        self._ledger = ledger
+
+    def _read_warning(self, row: RaceControl) -> int | None:
+        message = row.message or ""
+        if not self._TRACK_LIMITS.search(message):
+            return None
+        if self._INCIDENT.search(message) or self._PENALTY.search(message):
+            return None
+        if self._BLACK_AND_WHITE.search(message):
+            return _FINAL_TRACK_LIMITS_WARNING
+        if self._DELETED.search(message) or _CAR_NUMBER.search(message):
+            return 1
+        return None
+
+    def _driver_number(self, row: RaceControl) -> int | None:
+        match = _CAR_NUMBER.search(row.message or "")
+        if match is not None:
+            return int(match.group(1))
+        return row.driver_number
+
+    def apply(self, row: RaceControl) -> bool:
+        """Apply one message, returning whether it was a track-limits warning."""
+        warning = self._read_warning(row)
+        if warning is None:
+            return False
+        driver_number = self._driver_number(row)
+        if driver_number is None:
+            return True
+        violations = _violations_for(self._ledger, driver_number)
+        if warning >= _FINAL_TRACK_LIMITS_WARNING:
+            violations.track_limits_warnings = _FINAL_TRACK_LIMITS_WARNING
+            return True
+        violations.track_limits_warnings = min(
+            violations.track_limits_warnings + warning,
+            _FINAL_TRACK_LIMITS_WARNING,
+        )
+        return True
+
+
+class _Investigations:
+    """Read steward investigations out of race-control messages.
+
+    An incident is noted for one or more cars, and a later decision closes the
+    investigations of the cars that decision names.
+    """
+
+    _NOTED = re.compile(
+        r"\bNOTED\b|\bUNDER\s+INVESTIGATION\b|\bWILL\s+BE\s+INVESTIGATED\b",
+        re.IGNORECASE,
+    )
+    _RESOLVED = re.compile(
+        r"NO\s+FURTHER\s+ACTION|NO\s+FURTHER\s+INVESTIGATION|NO\s+INVESTIGATION\s+NECESSARY"
+        r"|\bREVIEWED\b\s+NO\s+FURTHER",
+        re.IGNORECASE,
+    )
+    _INCIDENT = re.compile(r"\bINCIDENT\b", re.IGNORECASE)
+    _TAILING_CLAUSE = re.compile(
+        r"\b(?:AFTER\s+THE\s+(?:RACE|SESSION|SPRINT))\b\s*-?\s*",
+        re.IGNORECASE,
+    )
+
+    def __init__(self, ledger: dict[int, DriverViolations]) -> None:
+        self._ledger = ledger
+
+    def _get_flagged_driver_numbers(self, row: RaceControl) -> list[int]:
+        match = _CARS_REFERENCE.search(row.message or "")
+        if match is None:
+            return [row.driver_number] if row.driver_number is not None else []
+        return [int(number) for number in re.findall(r"\d+", match.group(1))]
+
+    def _read_reason(self, row: RaceControl) -> str | None:
+        message = row.message or ""
+        marker = self._NOTED.search(message)
+        if marker is None:
+            return None
+        reason = message[marker.end() :].strip(" -–:")
+        reason = self._TAILING_CLAUSE.sub("", reason).strip(" -–:")
+        return reason or None
+
+    def apply(self, row: RaceControl) -> None:
+        """Apply one message, opening or closing investigations as it describes."""
+        message = row.message or ""
+        if not self._INCIDENT.search(message) and not self._NOTED.search(message):
+            return
+        if self._RESOLVED.search(message):
+            reason = None
+        elif self._NOTED.search(message):
+            reason = self._read_reason(row)
+        else:
+            return
+        for driver_number in self._get_flagged_driver_numbers(row):
+            violations = _violations_for(self._ledger, driver_number)
+            if reason is None:
+                violations.active_investigations.clear()
+                continue
+            if reason not in violations.active_investigations:
+                violations.active_investigations.append(reason)
+
+
 class PenaltyLedger:
     """Track each driver's track-limit warnings, investigations, and penalties."""
 
     def __init__(self) -> None:
         self.ledger: dict[int, DriverViolations] = {}
+        self._track_limits = _TrackLimits(self.ledger)
+        self._investigations = _Investigations(self.ledger)
 
     @classmethod
     def from_history(
@@ -72,45 +197,8 @@ class PenaltyLedger:
         """Return this driver's violations, or None if they have none yet."""
         return self.ledger.get(driver_number)
 
-    def _extract_driver_number(self, row: RaceControl) -> int | None:
-        match = _CAR_NUMBER.search(row.message or "")
-        if match is not None:
-            return int(match.group(1))
-        return row.driver_number
-
-    def _read_track_limits_warning(self, row: RaceControl) -> int | None:
-        message = row.message or ""
-        if not _TRACK_LIMITS.search(message):
-            return None
-        if _INCIDENT.search(message) or _PENALTY.search(message):
-            return None
-        if _BLACK_AND_WHITE.search(message):
-            return _FINAL_TRACK_LIMITS_WARNING
-        if _DELETED.search(message):
-            return 1
-        if _CAR_NUMBER.search(message):
-            return 1
-        return None
-
-    def _apply_track_limits_warning(self, driver_number: int, warning: int) -> None:
-        violations = self.ledger.get(driver_number)
-        if violations is None:
-            violations = DriverViolations(driver_number=driver_number)
-            self.ledger[driver_number] = violations
-        if warning >= _FINAL_TRACK_LIMITS_WARNING:
-            violations.track_limits_warnings = _FINAL_TRACK_LIMITS_WARNING
-            return
-        violations.track_limits_warnings = min(
-            violations.track_limits_warnings + warning,
-            _FINAL_TRACK_LIMITS_WARNING,
-        )
-
     def apply_race_control(self, row: RaceControl) -> None:
         """Apply one race-control message to the ledger."""
-        warning = self._read_track_limits_warning(row)
-        if warning is None:
+        if self._track_limits.apply(row):
             return
-        driver_number = self._extract_driver_number(row)
-        if driver_number is None:
-            return
-        self._apply_track_limits_warning(driver_number, warning)
+        self._investigations.apply(row)
