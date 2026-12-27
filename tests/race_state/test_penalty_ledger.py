@@ -3,7 +3,12 @@
 from datetime import UTC, datetime
 
 from src.historical.race_control import RaceControl
-from src.race_state.penalty_ledger import DriverViolations, PenaltyLedger
+from src.race_state.penalty_ledger import (
+    DriverViolations,
+    PenaltyKind,
+    PenaltyLedger,
+    PenaltyRecord,
+)
 
 START = datetime(2026, 3, 29, 6, 0, 0, tzinfo=UTC)
 
@@ -120,7 +125,7 @@ def test_a_penalty_for_track_limits_is_not_a_warning() -> None:
             "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - TRACK LIMITS",
         )
     )
-    assert ledger.get(44) is None
+    assert ledger.get(44).track_limits_warnings == 0
 
 
 def test_car_number_comes_from_the_message_text() -> None:
@@ -542,3 +547,211 @@ def test_an_investigation_still_open_at_start_is_kept() -> None:
         driver_number=10,
         active_investigations=["CAUSING A COLLISION"],
     )
+
+
+def test_a_time_penalty_is_handed_to_that_driver() -> None:
+    """A five-second time penalty is recorded as a pending penalty."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(44) == DriverViolations(
+        driver_number=44,
+        penalties=[
+            PenaltyRecord(driver_number=44, kind=PenaltyKind.TIME, seconds=5, is_served=False),
+        ],
+    )
+
+
+def test_a_ten_second_time_penalty_records_its_seconds() -> None:
+    """The number of seconds is read from the penalty message."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: 10 SECOND TIME PENALTY FOR CAR 22 (TSU) - 7 TRACK LIMITS",
+        )
+    )
+    assert ledger.get(22).penalties == [
+        PenaltyRecord(driver_number=22, kind=PenaltyKind.TIME, seconds=10, is_served=False),
+    ]
+
+
+def test_a_stop_and_go_penalty_is_handed_to_that_driver() -> None:
+    """A stop-and-go penalty is recorded with its seconds."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: 10 SECOND STOP/GO PENALTY FOR CAR 23 (ALB) - UNSAFE CONDITION",
+        )
+    )
+    assert ledger.get(23).penalties == [
+        PenaltyRecord(driver_number=23, kind=PenaltyKind.STOP_AND_GO, seconds=10, is_served=False),
+    ]
+
+
+def test_a_stop_and_go_penalty_without_seconds_is_handed_to_that_driver() -> None:
+    """A stop-and-go penalty written without a time still counts."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: STOP-AND-GO PENALTY FOR CAR 43 (COL) - STARTING PROCEDURE INFRINGEMENT",
+        )
+    )
+    assert ledger.get(43).penalties == [
+        PenaltyRecord(driver_number=43, kind=PenaltyKind.STOP_AND_GO, is_served=False),
+    ]
+
+
+def test_a_drive_through_penalty_is_handed_to_that_driver() -> None:
+    """A drive-through penalty is recorded with no seconds."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: DRIVE THROUGH PENALTY FOR CAR 44 (HAM) - SPEEDING IN THE PIT LANE",
+        )
+    )
+    assert ledger.get(44).penalties == [
+        PenaltyRecord(driver_number=44, kind=PenaltyKind.DRIVE_THROUGH, is_served=False),
+    ]
+
+
+def test_a_grid_position_penalty_records_its_places() -> None:
+    """A grid penalty records the number of places lost."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: 3 PLACE GRID POSITION PENALTY FOR CAR 10 (GAS) - PIT LANE INFRINGEMENT",
+        )
+    )
+    assert ledger.get(10).penalties == [
+        PenaltyRecord(driver_number=10, kind=PenaltyKind.GRID_POSITION, places=3, is_served=False),
+    ]
+
+
+def test_a_served_penalty_is_marked_as_served() -> None:
+    """A penalty served message settles the penalty it repeats."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:20:00+00:00",
+            "FIA STEWARDS: PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR 44 (HAM)"
+            " - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(44).penalties == [
+        PenaltyRecord(driver_number=44, kind=PenaltyKind.TIME, seconds=5, is_served=True),
+    ]
+
+
+def test_a_served_penalty_leaves_other_penalties_pending() -> None:
+    """Serving one penalty leaves the driver's other penalties pending."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:06:00+00:00",
+            "FIA STEWARDS: 10 SECOND TIME PENALTY FOR CAR 44 (HAM) - TRACK LIMITS",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:20:00+00:00",
+            "FIA STEWARDS: PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR 44 (HAM)"
+            " - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(44).penalties == [
+        PenaltyRecord(driver_number=44, kind=PenaltyKind.TIME, seconds=5, is_served=True),
+        PenaltyRecord(driver_number=44, kind=PenaltyKind.TIME, seconds=10, is_served=False),
+    ]
+
+
+def test_a_served_penalty_settles_only_its_own_driver() -> None:
+    """One driver's served penalty leaves another driver's pending."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 55 (SAI) - SPEEDING IN THE PIT LANE",
+        )
+    )
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:20:00+00:00",
+            "FIA STEWARDS: PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR 44 (HAM)"
+            " - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(44).penalties[0].is_served is True
+    assert ledger.get(55).penalties[0].is_served is False
+
+
+def test_a_served_penalty_without_a_matching_penalty_is_ignored() -> None:
+    """A served message with no penalty to settle leaves the ledger unchanged."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:20:00+00:00",
+            "FIA STEWARDS: PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR 44 (HAM)"
+            " - CAUSING A COLLISION",
+        )
+    )
+    assert ledger.get(44) is None
+
+
+def test_a_penalty_message_is_not_an_investigation() -> None:
+    """A penalty message does not open an investigation."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - TRACK LIMITS",
+        )
+    )
+    assert ledger.get(44).active_investigations == []
+
+
+def test_a_penalty_replayed_from_history_is_recorded_as_pending() -> None:
+    """A penalty issued before the start is replayed into the ledger."""
+    ledger = PenaltyLedger.from_history(
+        [
+            _race_control(
+                "2026-03-29T05:50:00+00:00",
+                "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+            ),
+            _race_control(
+                "2026-03-29T05:58:00+00:00",
+                "FIA STEWARDS: PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR 44 (HAM)"
+                " - CAUSING A COLLISION",
+            ),
+        ],
+        START,
+    )
+    assert ledger.get(44).penalties == [
+        PenaltyRecord(driver_number=44, kind=PenaltyKind.TIME, seconds=5, is_served=True),
+    ]

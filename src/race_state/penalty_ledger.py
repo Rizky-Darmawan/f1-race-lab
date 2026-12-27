@@ -8,8 +8,19 @@ field is only a fallback.
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 
 from src.historical.race_control import RaceControl
+
+
+class PenaltyKind(StrEnum):
+    """The kind of penalty a driver was handed."""
+
+    TIME = "TIME"
+    STOP_AND_GO = "STOP_AND_GO"
+    DRIVE_THROUGH = "DRIVE_THROUGH"
+    GRID_POSITION = "GRID_POSITION"
+
 
 _CAR_NUMBER = re.compile(r"\bCAR\s*0*(\d+)\b", re.IGNORECASE)
 _CARS_REFERENCE = re.compile(
@@ -30,7 +41,7 @@ class PenaltyRecord:
     """One penalty handed to a driver, and whether it has been served."""
 
     driver_number: int
-    kind: str
+    kind: PenaltyKind
     seconds: int | None = None
     places: int | None = None
     is_served: bool = False
@@ -170,6 +181,97 @@ class _Investigations:
                 violations.active_investigations.append(reason)
 
 
+class _Penalties:
+    """Read penalties out of race-control messages.
+
+    A penalty is handed to a car and then served later, and the served message
+    repeats the penalty it settles.
+    """
+
+    _TIME_PENALTY = re.compile(r"\b(\d+)\s*SECOND\s+TIME\s+PENALTY\b", re.IGNORECASE)
+    _STOP_AND_GO = re.compile(
+        r"\b(?:(\d+)\s*SECOND\s+)?STOP[\s\-/]*(?:AND|&|/)[\s\-/]*GO\s+PENALTY\b",
+        re.IGNORECASE,
+    )
+    _DRIVE_THROUGH = re.compile(r"\bDRIVE[\s\-]*THROUGH\s+PENALTY\b", re.IGNORECASE)
+    _GRID_POSITION = re.compile(
+        r"\b(?:(\d+)\s*PLACE\s+)?GRID\s+(?:POSITION\s+)?PENALTY\b",
+        re.IGNORECASE,
+    )
+    _SERVED = re.compile(r"\bPENALTY\s+SERVED\b|\bSERVED\s+PENALTY\b", re.IGNORECASE)
+
+    def __init__(self, ledger: dict[int, DriverViolations]) -> None:
+        self._ledger = ledger
+
+    def _driver_number(self, row: RaceControl) -> int | None:
+        match = _CAR_NUMBER.search(row.message or "")
+        if match is not None:
+            return int(match.group(1))
+        return row.driver_number
+
+    def _read_penalty(self, row: RaceControl) -> tuple[PenaltyKind, int | None, int | None] | None:
+        message = row.message or ""
+        stop_and_go = self._STOP_AND_GO.search(message)
+        if stop_and_go is not None:
+            seconds = int(stop_and_go.group(1)) if stop_and_go.group(1) else None
+            return (PenaltyKind.STOP_AND_GO, seconds, None)
+        time_penalty = self._TIME_PENALTY.search(message)
+        if time_penalty is not None:
+            return (PenaltyKind.TIME, int(time_penalty.group(1)), None)
+        if self._DRIVE_THROUGH.search(message):
+            return (PenaltyKind.DRIVE_THROUGH, None, None)
+        grid = self._GRID_POSITION.search(message)
+        if grid is not None:
+            places = int(grid.group(1)) if grid.group(1) else None
+            return (PenaltyKind.GRID_POSITION, None, places)
+        return None
+
+    def _find_unserved_penalty(
+        self,
+        driver_number: int,
+        kind: PenaltyKind,
+        seconds: int | None,
+    ) -> PenaltyRecord | None:
+        violations = self._ledger.get(driver_number)
+        if violations is None:
+            return None
+        for penalty in violations.penalties:
+            if penalty.is_served:
+                continue
+            if penalty.kind != kind:
+                continue
+            if seconds is not None and penalty.seconds != seconds:
+                continue
+            return penalty
+        return None
+
+    def apply(self, row: RaceControl) -> None:
+        """Apply one message, handing out or settling a penalty as it describes."""
+        message = row.message or ""
+        penalty = self._read_penalty(row)
+        if penalty is None:
+            return
+        penalty_kind, seconds, places = penalty
+        driver_number = self._driver_number(row)
+        if driver_number is None:
+            return
+        if self._SERVED.search(message):
+            record = self._find_unserved_penalty(driver_number, penalty_kind, seconds)
+            if record is not None:
+                record.is_served = True
+            return
+        violations = _violations_for(self._ledger, driver_number)
+        violations.penalties.append(
+            PenaltyRecord(
+                driver_number=driver_number,
+                kind=penalty_kind,
+                seconds=seconds,
+                places=places,
+                is_served=False,
+            )
+        )
+
+
 class PenaltyLedger:
     """Track each driver's track-limit warnings, investigations, and penalties."""
 
@@ -177,6 +279,7 @@ class PenaltyLedger:
         self.ledger: dict[int, DriverViolations] = {}
         self._track_limits = _TrackLimits(self.ledger)
         self._investigations = _Investigations(self.ledger)
+        self._penalties = _Penalties(self.ledger)
 
     @classmethod
     def from_history(
@@ -202,3 +305,4 @@ class PenaltyLedger:
         if self._track_limits.apply(row):
             return
         self._investigations.apply(row)
+        self._penalties.apply(row)
