@@ -13,7 +13,9 @@ from src.historical.race_control import RaceControl
 from src.message_store import TABLES, MessageStore
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace
+from src.race_state.penalty_ledger import PenaltyLedger
 from src.race_state.pit_state import PitState
+from src.race_state.race_control_state import RaceControlState
 from src.race_state.race_state import RaceState
 from src.race_state.session_clock import SessionClock
 from src.race_state.tyre_state import ActiveTyre, TyreState
@@ -32,6 +34,8 @@ def _race_state() -> RaceState:
         LapPace(),
         TyreState(),
         PitState(),
+        PenaltyLedger(),
+        RaceControlState(),
     )
 
 
@@ -286,6 +290,8 @@ def test_format_live_grid_is_empty_without_drivers() -> None:
         LapPace(),
         TyreState(),
         PitState(),
+        PenaltyLedger(),
+        RaceControlState(),
     )
     tower = _subscriber(race_state=state)._format_live_grid("2026-03-29T05:14:04+00:00")
     assert tower == {"at": "2026-03-29T05:14:04+00:00", "lap": None, "rows": []}

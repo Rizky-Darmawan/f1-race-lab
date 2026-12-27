@@ -6,7 +6,9 @@ from src.historical.lap import Lap
 from src.historical.pit import Pit
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace
+from src.race_state.penalty_ledger import PenaltyLedger
 from src.race_state.pit_state import PitState, PitStop, RejoinProjection
+from src.race_state.race_control_state import RaceControlState
 from src.race_state.race_state import RaceState
 from src.race_state.session_clock import SessionClock
 from src.race_state.tyre_state import TyreState
@@ -268,6 +270,8 @@ def test_interval_only_does_not_refresh_rejoin_projections() -> None:
         LapPace(),
         TyreState(),
         PitState(),
+        PenaltyLedger(),
+        RaceControlState(),
     )
     state.apply(
         "pit",

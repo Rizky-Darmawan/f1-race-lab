@@ -10,7 +10,9 @@ from src.historical.race_control import RaceControl, RaceControlData
 from src.historical.stint import Stint, StintData
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace, SectorSplits, SplitFlags
+from src.race_state.penalty_ledger import DriverViolations, PenaltyLedger
 from src.race_state.pit_state import PitState, RejoinProjection
+from src.race_state.race_control_state import RaceControlState
 from src.race_state.race_state import RaceState
 from src.race_state.session_clock import SafetyCarPeriod, SessionClock
 from src.race_state.tyre_state import ActiveTyre, TyreState
@@ -296,6 +298,80 @@ def test_apply_forwards_position_interval_lap_and_race_control(monkeypatch) -> N
     assert state.clock.flag == "YELLOW"
 
 
+def test_apply_race_control_fills_the_violation_ledger_and_the_feed() -> None:
+    """A live race-control message reaches the ledger and the broadcast feed."""
+    state = RaceState(
+        DriverRegistry({}),
+        SessionClock(total_laps=57),
+        LapPace(),
+        TyreState(),
+        PitState(),
+        PenaltyLedger(),
+        RaceControlState(),
+    )
+    state.apply(
+        "race_control",
+        {
+            "category": "Other",
+            "date": "2026-03-29T06:02:00+00:00",
+            "driver_number": None,
+            "flag": None,
+            "lap_number": 5,
+            "meeting_key": 1,
+            "message": "INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION",
+            "qualifying_phase": None,
+            "scope": "Driver",
+            "sector": None,
+            "session_key": 2,
+        },
+    )
+    assert state.penalties.get(44) == DriverViolations(
+        driver_number=44,
+        active_investigations=["CAUSING A COLLISION"],
+    )
+    assert [event.message for event in state.race_control.recent_events] == [
+        "INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION"
+    ]
+
+
+def test_create_seeds_the_violation_ledger_and_the_feed(monkeypatch) -> None:
+    """The ledger and the feed are seeded from race-control rows at or before start."""
+    monkeypatch.setattr(
+        DriverData,
+        "construct_drivers_from_api",
+        lambda self: [_driver(44, "Lewis Hamilton", "HAM", "Ferrari")],
+    )
+    monkeypatch.setattr(PositionData, "construct_positions_from_api", lambda self: [])
+    monkeypatch.setattr(IntervalData, "construct_intervals_from_api", lambda self: [])
+    monkeypatch.setattr(LapData, "construct_laps_from_api", lambda self: [])
+    monkeypatch.setattr(
+        RaceControlData,
+        "construct_race_controls_from_api",
+        lambda self: [
+            _race_control(
+                "2026-03-29T05:50:00+00:00",
+                message="INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION",
+                lap_number=8,
+            ),
+            _race_control(
+                "2026-03-29T06:10:00+00:00",
+                message="SAFETY CAR DEPLOYED",
+                lap_number=12,
+            ),
+        ],
+    )
+    monkeypatch.setattr(StintData, "construct_stints_from_api", lambda self: [])
+    monkeypatch.setattr(PitData, "construct_pits_from_api", lambda self: [])
+    state = RaceState.create(11253, START)
+    assert state.penalties.get(44) == DriverViolations(
+        driver_number=44,
+        active_investigations=["CAUSING A COLLISION"],
+    )
+    assert [event.message for event in state.race_control.recent_events] == [
+        "INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION"
+    ]
+
+
 def _lap_message(
     driver_number: int,
     lap_number: int,
@@ -336,6 +412,8 @@ def test_apply_appends_a_finished_lap_and_uses_the_new_order() -> None:
         LapPace(),
         TyreState(),
         PitState(),
+        PenaltyLedger(),
+        RaceControlState(),
     )
     state.apply("lap", _lap_message(1, 1, "2026-03-29T06:01:00+00:00", None))
     assert state.pace.laps == []
@@ -489,6 +567,8 @@ def test_apply_stint_updates_active_tyre_state() -> None:
         LapPace(),
         TyreState(),
         PitState(),
+        PenaltyLedger(),
+        RaceControlState(),
     )
     state.apply(
         "stint",
@@ -525,6 +605,8 @@ def test_apply_pit_updates_the_session_baseline() -> None:
         LapPace(),
         TyreState(),
         PitState(),
+        PenaltyLedger(),
+        RaceControlState(),
     )
     state.apply(
         "pit",
