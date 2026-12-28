@@ -1,6 +1,7 @@
 """Tests for the race-control overview LLM tool."""
 
 from dataclasses import asdict
+from datetime import UTC, datetime
 
 from src.chatbot.tool.race_control_overview import get_race_control_overview
 from src.historical.race_control import RaceControl
@@ -10,7 +11,7 @@ from src.race_state.penalty_ledger import PenaltyLedger
 from src.race_state.pit_state import PitState
 from src.race_state.race_control_state import RaceControlState
 from src.race_state.race_state import RaceState
-from src.race_state.session_clock import SessionClock
+from src.race_state.session_clock import CautionInterval, SafetyCarPeriod, SessionClock
 from src.race_state.tyre_state import TyreState
 
 
@@ -74,6 +75,8 @@ def test_driver_query_reports_identity_and_track_limit_strikes() -> None:
     assert result["position"] == 1
     assert result["track_limits_warnings"] == {"count": 2, "limit": 3}
     assert result["black_and_white_flag"] is False
+    assert result["current_flag"] is None
+    assert result["grid_steward_summary"] is None
 
 
 def test_black_and_white_flag_reports_the_final_strike() -> None:
@@ -160,10 +163,121 @@ def test_a_non_positive_last_n_events_returns_an_error() -> None:
     assert "last_n_events" in str(result["error"])
 
 
-def test_a_missing_driver_number_returns_an_error() -> None:
-    """The driver-specific query requires a driver number."""
-    result = get_race_control_overview(_race_state())
-    assert "driver_number" in str(result["error"])
+def test_a_missing_driver_number_returns_the_global_flag_picture() -> None:
+    """No driver number returns the flag, safety-car ranges, and cautions."""
+    state = _race_state()
+    state.clock.flag = "SC"
+    state.clock.safety_car_periods.append(SafetyCarPeriod(kind="SC", start_lap=12, end_lap=None))
+    state.clock.caution_intervals.append(
+        CautionInterval(
+            kind="YELLOW",
+            start=datetime(2026, 3, 29, 5, 50, tzinfo=UTC),
+            end=datetime(2026, 3, 29, 5, 55, tzinfo=UTC),
+        )
+    )
+    state.clock.caution_intervals.append(
+        CautionInterval(kind="SC", start=datetime(2026, 3, 29, 6, 10, tzinfo=UTC), end=None)
+    )
+    result = get_race_control_overview(state)
+    assert result["error"] is None
+    assert result["driver_number"] is None
+    assert result["full_name"] is None
+    assert result["track_limits_warnings"] is None
+    assert result["current_flag"] == "SC"
+    assert result["safety_car_periods"] == [{"kind": "SC", "start_lap": 12, "end_lap": None}]
+    assert result["caution_intervals"] == [
+        {
+            "kind": "YELLOW",
+            "start": "2026-03-29T05:50:00+00:00",
+            "end": "2026-03-29T05:55:00+00:00",
+        },
+        {"kind": "SC", "start": "2026-03-29T06:10:00+00:00", "end": None},
+    ]
+    assert result["grid_steward_summary"] == []
+
+
+def test_the_grid_summary_lists_active_stewards_in_race_order() -> None:
+    """Only drivers with active steward business appear, in race order."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "TURN 3 INCIDENT INVOLVING CAR 1 (VER) NOTED - CAUSING A COLLISION",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:07:00+00:00",
+        "CAR 63 (RUS) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:08:00+00:00",
+        "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 16 (LEC) - CAUSING A COLLISION",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:09:00+00:00",
+        "FIA STEWARDS: PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR 16 (LEC)"
+        " - CAUSING A COLLISION",
+    )
+    summary = get_race_control_overview(state)["grid_steward_summary"]
+    assert [row["driver_number"] for row in summary] == [44, 1, 63]
+    assert summary[0]["name_acronym"] == "HAM"
+    assert summary[0]["position"] == 1
+    assert summary[0]["served_and_pending_penalties"] == {
+        "served": [],
+        "pending": [{"kind": "TIME", "seconds": 5, "places": None}],
+    }
+    assert summary[1]["active_investigations"] == ["CAUSING A COLLISION"]
+    assert summary[2]["track_limits_warnings"] == {"count": 1, "limit": 3}
+    assert summary[2]["position"] == 0
+
+
+def test_the_track_limits_category_shows_grid_strikes_without_flag_fields() -> None:
+    """The TrackLimits category keeps strike rows and clears the flag picture."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "CAR 63 (RUS) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "TURN 3 INCIDENT INVOLVING CAR 1 (VER) NOTED - CAUSING A COLLISION",
+    )
+    result = get_race_control_overview(state, None, "TrackLimits")
+    assert result["current_flag"] is None
+    assert result["safety_car_periods"] is None
+    assert result["caution_intervals"] is None
+    summary = result["grid_steward_summary"]
+    assert [row["driver_number"] for row in summary] == [63]
+    assert summary[0]["track_limits_warnings"] == {"count": 1, "limit": 3}
+    assert summary[0]["active_investigations"] is None
+    assert summary[0]["served_and_pending_penalties"] is None
+
+
+def test_the_flag_category_shows_only_the_flag_picture_and_flag_messages() -> None:
+    """The Flag category keeps the flag picture and drops steward rows."""
+    state = _race_state()
+    state.clock.flag = "YELLOW"
+    _apply(state, "2026-03-29T06:05:00+00:00", "YELLOW FLAG TRACK SECTOR 12")
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "CAR 44 (HAM) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    result = get_race_control_overview(state, None, "Flag")
+    assert result["current_flag"] == "YELLOW"
+    assert result["grid_steward_summary"] is None
+    assert result["track_limits_warnings"] is None
+    assert len(result["feed"]) == 1
+    assert "YELLOW FLAG" in str(result["feed"][0]["message"])
 
 
 def test_a_new_race_control_message_changes_the_next_query() -> None:
