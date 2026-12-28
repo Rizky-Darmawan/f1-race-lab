@@ -178,3 +178,140 @@ def test_a_new_race_control_message_changes_the_next_query() -> None:
     )
     after = get_race_control_overview(state, 44)
     assert after["track_limits_warnings"] == {"count": 1, "limit": 3}
+
+
+def test_the_feed_lists_recent_messages_for_that_car_oldest_first() -> None:
+    """The feed keeps messages naming the car in time order and drops others."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "CAR 44 (HAM) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:07:00+00:00",
+        "CAR 16 (LEC) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    feed = get_race_control_overview(state, 44)["feed"]
+    assert len(feed) == 2
+    assert feed[0]["date"] == "2026-03-29T06:05:00+00:00"
+    assert feed[0]["lap_number"] == 1
+    assert "TRACK LIMITS" in str(feed[0]["message"])
+    assert "PENALTY" in str(feed[1]["message"])
+
+
+def test_last_n_events_truncates_the_feed_to_the_newest_messages() -> None:
+    """A smaller window keeps the newest messages and drops the oldest."""
+    state = _race_state()
+    for index in range(3):
+        _apply(
+            state,
+            f"2026-03-29T06:0{index + 5}:00+00:00",
+            f"CAR 44 (HAM) TRACK LIMITS TURN {index + 10} LAP {index + 1}",
+        )
+    feed = get_race_control_overview(state, 44, None, 2)["feed"]
+    assert [entry["message"] for entry in feed] == [
+        "CAR 44 (HAM) TRACK LIMITS TURN 11 LAP 2",
+        "CAR 44 (HAM) TRACK LIMITS TURN 12 LAP 3",
+    ]
+
+
+def test_track_limits_category_narrows_sections_and_feed() -> None:
+    """The TrackLimits category keeps only strike sections and strike messages."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "CAR 44 (HAM) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:07:00+00:00",
+        "TURN 3 INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION",
+    )
+    result = get_race_control_overview(state, 44, "TrackLimits")
+    assert result["track_limits_warnings"] == {"count": 1, "limit": 3}
+    assert result["black_and_white_flag"] is False
+    assert result["active_investigations"] is None
+    assert result["served_and_pending_penalties"] is None
+    assert len(result["feed"]) == 1
+    assert "TRACK LIMITS" in str(result["feed"][0]["message"])
+
+
+def test_investigation_category_narrows_sections_and_feed() -> None:
+    """The Investigation category keeps only investigation sections and messages."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "TURN 3 INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "CAR 44 (HAM) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    result = get_race_control_overview(state, 44, "Investigation")
+    assert result["active_investigations"] == ["CAUSING A COLLISION"]
+    assert result["track_limits_warnings"] is None
+    assert result["served_and_pending_penalties"] is None
+    assert len(result["feed"]) == 1
+    assert "NOTED" in str(result["feed"][0]["message"])
+
+
+def test_penalty_category_narrows_sections_and_feed() -> None:
+    """The Penalty category keeps only penalty sections and penalty messages."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "CAR 44 (HAM) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    result = get_race_control_overview(state, 44, "Penalty")
+    assert result["track_limits_warnings"] is None
+    assert result["black_and_white_flag"] is None
+    assert result["active_investigations"] is None
+    assert result["served_and_pending_penalties"] == {
+        "served": [],
+        "pending": [{"kind": "TIME", "seconds": 5, "places": None}],
+    }
+    assert len(result["feed"]) == 1
+    assert "PENALTY" in str(result["feed"][0]["message"])
+
+
+def test_flag_category_keeps_only_flag_sections_and_messages() -> None:
+    """The Flag category clears the violation sections and keeps flag messages."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "BLACK AND WHITE FLAG FOR CAR 44 (HAM) - TRACK LIMITS",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "CAR 44 (HAM) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    result = get_race_control_overview(state, 44, "Flag")
+    assert result["track_limits_warnings"] is None
+    assert result["black_and_white_flag"] is None
+    assert result["active_investigations"] is None
+    assert result["served_and_pending_penalties"] is None
+    assert len(result["feed"]) == 1
+    assert "BLACK AND WHITE FLAG" in str(result["feed"][0]["message"])
