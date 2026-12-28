@@ -1,0 +1,180 @@
+"""Tests for the race-control overview LLM tool."""
+
+from dataclasses import asdict
+
+from src.chatbot.tool.race_control_overview import get_race_control_overview
+from src.historical.race_control import RaceControl
+from src.race_state.driver_registry import DriverRegistry, DriverRow
+from src.race_state.lap_pace import LapPace
+from src.race_state.penalty_ledger import PenaltyLedger
+from src.race_state.pit_state import PitState
+from src.race_state.race_control_state import RaceControlState
+from src.race_state.race_state import RaceState
+from src.race_state.session_clock import SessionClock
+from src.race_state.tyre_state import TyreState
+
+
+def _race_state() -> RaceState:
+    return RaceState(
+        DriverRegistry(
+            {
+                1: DriverRow(1, "VER", "Max Verstappen", "Red Bull Racing", 2, 0.4, 0.4),
+                44: DriverRow(44, "HAM", "Lewis Hamilton", "Ferrari", 1, 0.0, 0.0),
+                16: DriverRow(16, "LEC", "Charles Leclerc", "Ferrari", 3, 1.1, 1.5),
+                63: DriverRow(63, "RUS", "George Russell", "Mercedes", 0, 0.0, 0.0),
+            }
+        ),
+        SessionClock(total_laps=57),
+        LapPace(),
+        TyreState(),
+        PitState(),
+        PenaltyLedger(),
+        RaceControlState(),
+    )
+
+
+def _race_control(date: str, message: str) -> RaceControl:
+    return RaceControl(
+        category="Other",
+        date=date,
+        driver_number=None,
+        flag=None,
+        lap_number=1,
+        meeting_key=1,
+        message=message,
+        qualifying_phase=None,
+        scope="Driver",
+        sector=None,
+        session_key=2,
+    )
+
+
+def _apply(state: RaceState, date: str, message: str) -> None:
+    state.apply("race_control", asdict(_race_control(date, message)))
+
+
+def test_driver_query_reports_identity_and_track_limit_strikes() -> None:
+    """A driver with two deleted laps reports two of three strikes with identity."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "CAR 44 (HAM) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "CAR 44 (HAM) TIME 1:37.790 DELETED - TRACK LIMITS AT TURN 13 LAP 11 14:31:24",
+    )
+    result = get_race_control_overview(state, 44)
+    assert result["error"] is None
+    assert result["driver_number"] == 44
+    assert result["full_name"] == "Lewis Hamilton"
+    assert result["name_acronym"] == "HAM"
+    assert result["position"] == 1
+    assert result["track_limits_warnings"] == {"count": 2, "limit": 3}
+    assert result["black_and_white_flag"] is False
+
+
+def test_black_and_white_flag_reports_the_final_strike() -> None:
+    """A black-and-white flag for track limits fills the strike count."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "BLACK AND WHITE FLAG FOR CAR 44 (HAM) - TRACK LIMITS",
+    )
+    result = get_race_control_overview(state, 44)
+    assert result["track_limits_warnings"] == {"count": 3, "limit": 3}
+    assert result["black_and_white_flag"] is True
+
+
+def test_active_investigations_are_reported_for_the_driver() -> None:
+    """A noted incident shows up as that driver's active investigation."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "TURN 3 INCIDENT INVOLVING CARS 44 (HAM) AND 16 (LEC) NOTED - CAUSING A COLLISION",
+    )
+    result = get_race_control_overview(state, 44)
+    assert result["active_investigations"] == ["CAUSING A COLLISION"]
+
+
+def test_penalties_are_split_into_served_and_pending() -> None:
+    """A settled penalty and an open one land in the matching bucket."""
+    state = _race_state()
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:06:00+00:00",
+        "FIA STEWARDS: DRIVE THROUGH PENALTY FOR CAR 44 (HAM) - SPEEDING IN THE PIT LANE",
+    )
+    _apply(
+        state,
+        "2026-03-29T06:20:00+00:00",
+        "FIA STEWARDS: PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR 44 (HAM)"
+        " - CAUSING A COLLISION",
+    )
+    result = get_race_control_overview(state, 44)
+    assert result["served_and_pending_penalties"] == {
+        "served": [{"kind": "TIME", "seconds": 5, "places": None}],
+        "pending": [{"kind": "DRIVE_THROUGH", "seconds": None, "places": None}],
+    }
+
+
+def test_a_driver_without_violations_reports_empty_sections() -> None:
+    """A clean driver still gets an identity and zeroed violation sections."""
+    result = get_race_control_overview(_race_state(), 63)
+    assert result["full_name"] == "George Russell"
+    assert result["track_limits_warnings"] == {"count": 0, "limit": 3}
+    assert result["black_and_white_flag"] is False
+    assert result["active_investigations"] == []
+    assert result["served_and_pending_penalties"] == {"served": [], "pending": []}
+
+
+def test_an_unknown_driver_reports_null_identity() -> None:
+    """A driver outside the registry keeps the number but has no identity."""
+    result = get_race_control_overview(_race_state(), 81)
+    assert result["driver_number"] == 81
+    assert result["full_name"] is None
+    assert result["name_acronym"] is None
+    assert result["position"] is None
+    assert result["track_limits_warnings"] == {"count": 0, "limit": 3}
+
+
+def test_an_invalid_category_returns_an_error() -> None:
+    """A category outside the four known values fails without raising."""
+    result = get_race_control_overview(_race_state(), 44, "Collision")
+    assert "category" in str(result["error"])
+    assert result["track_limits_warnings"] is None
+
+
+def test_a_non_positive_last_n_events_returns_an_error() -> None:
+    """A zero event window fails without raising."""
+    result = get_race_control_overview(_race_state(), 44, None, 0)
+    assert "last_n_events" in str(result["error"])
+
+
+def test_a_missing_driver_number_returns_an_error() -> None:
+    """The driver-specific query requires a driver number."""
+    result = get_race_control_overview(_race_state())
+    assert "driver_number" in str(result["error"])
+
+
+def test_a_new_race_control_message_changes_the_next_query() -> None:
+    """Applying a live message changes what the next call reports."""
+    state = _race_state()
+    before = get_race_control_overview(state, 44)
+    assert before["track_limits_warnings"] == {"count": 0, "limit": 3}
+    _apply(
+        state,
+        "2026-03-29T06:05:00+00:00",
+        "CAR 44 (HAM) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
+    )
+    after = get_race_control_overview(state, 44)
+    assert after["track_limits_warnings"] == {"count": 1, "limit": 3}
