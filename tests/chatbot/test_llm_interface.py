@@ -153,10 +153,12 @@ def test_tool_wrappers_hide_race_state_and_forward_arguments() -> None:
     pace = tools["get_lap_pace_and_degradation"]
     timing = tools["get_timing_overview"]
     battle = tools["get_battle_outlook"]
+    control = tools["get_race_control_overview"]
     assert "race_state" not in overview.args
     assert "race_state" not in pace.args
     assert "race_state" not in timing.args
     assert "race_state" not in battle.args
+    assert "race_state" not in control.args
     assert set(overview.args) == {"driver_numbers", "compound_filter"}
     assert set(pace.args) == {
         "driver_numbers",
@@ -166,6 +168,7 @@ def test_tool_wrappers_hide_race_state_and_forward_arguments() -> None:
     }
     assert set(timing.args) == {"driver_numbers"}
     assert set(battle.args) == {"driver_numbers", "last_n_laps"}
+    assert set(control.args) == {"driver_number", "category", "last_n_events"}
 
     overview_payload = json.loads(overview.invoke({"driver_numbers": [44]}))
     assert overview_payload["drivers"][0]["driver_number"] == 44
@@ -186,6 +189,15 @@ def test_tool_wrappers_hide_race_state_and_forward_arguments() -> None:
     assert battle_payload["ahead"]["driver_number"] == 44
     assert battle_payload["chaser"]["driver_number"] == 1
     assert battle_payload["gap_seconds"] == 0.4
+
+    control_payload = json.loads(control.invoke({"driver_number": 44}))
+    assert control_payload["full_name"] == "Lewis Hamilton"
+    assert control_payload["track_limits_warnings"] == {"count": 0, "limit": 3}
+    assert control_payload["feed"] == []
+
+    global_payload = json.loads(control.invoke({}))
+    assert global_payload["current_flag"] == "GREEN"
+    assert global_payload["grid_steward_summary"] == []
 
 
 def test_memory_keeps_tagged_user_and_assistant_messages(monkeypatch) -> None:
