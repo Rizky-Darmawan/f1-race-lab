@@ -4,19 +4,19 @@ import re
 
 from src.race_state.penalty_ledger import (
     _CAR_NUMBER,
-    _FINAL_TRACK_LIMITS_WARNING,
+    FINAL_TRACK_LIMITS_WARNING,
     DriverViolations,
     PenaltyRecord,
 )
 from src.race_state.race_state import RaceState
 from src.race_state.session_clock import CautionInterval, SafetyCarPeriod
 
-_VALID_CATEGORIES = ("TrackLimits", "Investigation", "Penalty", "Flag")
+_VALID_CATEGORIES = ("TrackLimits", "Investigation", "Penalty", "Flag", "BlackWhiteFlag")
 
 _UNKNOWN_POSITION = 10**9
 
 _CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {
-    "TrackLimits": re.compile(r"TRACK\s+LIMITS|BLACK\s+AND\s+WHITE\s+FLAG", re.IGNORECASE),
+    "TrackLimits": re.compile(r"TRACK\s+LIMITS", re.IGNORECASE),
     "Investigation": re.compile(
         r"\bNOTED\b|UNDER\s+INVESTIGATION|INVESTIGATED|NO\s+FURTHER\s+ACTION|REVIEWED",
         re.IGNORECASE,
@@ -25,7 +25,13 @@ _CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {
         r"\bPENALTY\b|STOP[\s\-/]*(?:AND|&|/)[\s\-/]*GO|DRIVE[\s\-]*THROUGH|GRID\s+POSITION",
         re.IGNORECASE,
     ),
-    "Flag": re.compile(r"\bFLAG\b|\bYELLOW\b|SAFETY\s+CAR|\bVSC\b|TRACK\s+GREEN", re.IGNORECASE),
+    # The lookbehind keeps black-and-white flag messages out of the Flag
+    # category; it relies on feed messages being whitespace-normalized.
+    "Flag": re.compile(
+        r"(?<!BLACK\sAND\sWHITE\s)FLAG\b|\bYELLOW\b|SAFETY\s+CAR|\bVSC\b|TRACK\s+GREEN",
+        re.IGNORECASE,
+    ),
+    "BlackWhiteFlag": re.compile(r"BLACK\s+AND\s+WHITE", re.IGNORECASE),
 }
 
 
@@ -67,7 +73,12 @@ class _RaceControlOverview:
         return violations
 
     def _serialize_penalty(self, penalty: PenaltyRecord) -> dict[str, object]:
-        return {"kind": penalty.kind, "seconds": penalty.seconds, "places": penalty.places}
+        return {
+            "lap": penalty.lap,
+            "kind": penalty.kind,
+            "seconds": penalty.seconds,
+            "places": penalty.places,
+        }
 
     def _split_penalties(self, penalties: list[PenaltyRecord]) -> dict[str, object]:
         served = [self._serialize_penalty(p) for p in penalties if p.is_served]
@@ -115,14 +126,18 @@ class _RaceControlOverview:
     ) -> None:
         if category in (None, "TrackLimits"):
             payload["track_limits_warnings"] = {
-                "count": violations.track_limits_warnings,
-                "limit": _FINAL_TRACK_LIMITS_WARNING,
+                "laps": violations.track_limits_warning_laps,
+                "count": len(violations.track_limits_warning_laps),
+                "limit": FINAL_TRACK_LIMITS_WARNING,
             }
-            payload["black_and_white_flag"] = (
-                violations.track_limits_warnings >= _FINAL_TRACK_LIMITS_WARNING
-            )
+        if category in (None, "BlackWhiteFlag"):
+            payload["black_and_white_flag"] = [
+                {"lap": lap, "reason": reason} for lap, reason in violations.black_and_white_flags
+            ]
         if category in (None, "Investigation"):
-            payload["active_investigations"] = list(violations.active_investigations)
+            payload["active_investigations"] = [
+                {"lap": lap, "reason": reason} for lap, reason in violations.active_investigations
+            ]
         if category in (None, "Penalty"):
             payload["served_and_pending_penalties"] = self._split_penalties(violations.penalties)
 
@@ -160,9 +175,11 @@ class _RaceControlOverview:
         return (identity.position, driver_number)
 
     def _has_steward_interest(self, violations: DriverViolations, category: str | None) -> bool:
-        if category in (None, "TrackLimits") and violations.track_limits_warnings > 0:
+        if category in (None, "TrackLimits") and len(violations.track_limits_warning_laps) > 0:
             return True
         if category in (None, "Investigation") and violations.active_investigations:
+            return True
+        if category in (None, "BlackWhiteFlag") and violations.black_and_white_flags:
             return True
         return category in (None, "Penalty") and any(not p.is_served for p in violations.penalties)
 
@@ -240,9 +257,10 @@ def get_race_control_overview(
     """Report race-control violations, flags, and steward events for the session.
 
     With ``driver_number`` this reads that car's penalty ledger: track-limit
-    warnings against the three-strike limit that earns the black-and-white
-    flag, open steward investigations, and penalties split into served and
-    pending, plus a feed of the recent race-control messages that name the car.
+    strikes against the three-strike limit, the black-and-white flags shown
+    to the car, open steward investigations, and penalties split into served
+    and pending, plus a feed of the recent race-control messages that name
+    the car.
     Without ``driver_number`` it returns the global track flag, safety-car and
     caution periods, a grid-wide steward summary, and the full feed.
 
@@ -250,15 +268,17 @@ def get_race_control_overview(
         race_state: Live session snapshots used as the source of truth.
         driver_number: The car to report on. ``None`` returns the global view.
         category: Optional category filter: ``TrackLimits``, ``Investigation``,
-            ``Penalty``, or ``Flag``. It narrows the returned sections and the
-            feed; ``None`` keeps every category.
+            ``Penalty``, ``Flag`` or ``BlackWhiteFlag``. It narrows the returned sections and
+            the feed; ``None`` keeps every category.
         last_n_events: How many of the newest feed messages to keep, at least 1.
             Defaults to 10.
 
     Returns:
-        Driver queries return identity, track-limit warnings as ``count``
-        against the ``limit``, black-and-white flag state, active
-        investigations, and served versus pending penalties. Global queries
+        Driver queries return identity, track-limit warning ``laps`` and
+        their ``count`` against the ``limit``, the black-and-white flags
+        shown to the car as ``{lap, reason}`` entries, active
+        investigations as ``{lap, reason}`` entries, and served versus
+        pending penalties each carrying its ``lap``. Global queries
         return ``current_flag``, safety-car and caution periods, and the
         ``grid_steward_summary`` of drivers with active steward business in
         race order. Both return the ``feed`` of matching race-control

@@ -206,7 +206,7 @@ def build_race_tools(race_state: RaceState) -> list[BaseTool]:
         category: str | None = None,
         last_n_events: int = 10,
     ) -> str:
-        """Report track-limit strikes, investigations, penalties, and track flags.
+        """Report track-limit strikes, black-and-white flags, investigations, penalties, and flags.
 
         Reads the penalty ledger, race-control feed, and session flag clock from
         live race state. A driver number returns that car's violations and the
@@ -216,8 +216,8 @@ def build_race_tools(race_state: RaceState) -> list[BaseTool]:
         Args:
             driver_number: The car to report on. ``None`` returns the global view.
             category: Optional category filter: ``TrackLimits``, ``Investigation``,
-                ``Penalty``, or ``Flag``. It narrows the returned sections and
-                the feed; ``None`` keeps every category.
+                ``Penalty``, ``Flag`` or ``BlackWhiteFlag``. It narrows the returned sections
+                and the feed; ``None`` keeps every category.
             last_n_events: How many of the newest feed messages to keep.
                 Defaults to 10.
 

@@ -23,12 +23,13 @@ class PenaltyKind(StrEnum):
 
 
 _CAR_NUMBER = re.compile(r"\bCAR\s*0*(\d+)\b", re.IGNORECASE)
+_BLACK_AND_WHITE = re.compile(r"BLACK\s+AND\s+WHITE\s+FLAG", re.IGNORECASE)
 _CARS_REFERENCE = re.compile(
     r"\bCARS?\s+((?:\d+\s*(?:\([^)]*\))?)(?:\s*(?:,|AND)\s*\d+\s*(?:\([^)]*\))?)*)",
     re.IGNORECASE,
 )
 
-_FINAL_TRACK_LIMITS_WARNING = 3
+FINAL_TRACK_LIMITS_WARNING = 3
 
 
 def _to_utc(value: str | datetime) -> datetime:
@@ -42,6 +43,7 @@ class PenaltyRecord:
 
     driver_number: int
     kind: PenaltyKind
+    lap: int | None
     seconds: int | None = None
     places: int | None = None
     is_served: bool = False
@@ -52,8 +54,9 @@ class DriverViolations:
     """One driver's race-control violations so far in the session."""
 
     driver_number: int
-    track_limits_warnings: int = 0
-    active_investigations: list[str] = field(default_factory=list)
+    track_limits_warning_laps: list[int | None] = field(default_factory=list)
+    black_and_white_flags: list[tuple[int | None, str]] = field(default_factory=list)
+    active_investigations: list[tuple[int | None, str]] = field(default_factory=list)
     penalties: list[PenaltyRecord] = field(default_factory=list)
 
 
@@ -68,14 +71,57 @@ def _violations_for(
     return violations
 
 
-class _TrackLimits:
-    """Read track-limit warnings out of race-control messages.
+def _driver_number(row: RaceControl) -> int | None:
+    match = _CAR_NUMBER.search(row.message or "")
+    if match is not None:
+        return int(match.group(1))
+    return row.driver_number
 
-    The feed does not publish a strike counter, so a warning is one deleted lap
-    and the black-and-white flag marks the final warning for that car.
+
+class _BlackAndWhite:
+    """Read black-and-white flag messages out of race-control messages.
+
+    A black-and-white flag is a driver's final warning, for track limits or
+    for anything else, so it is recorded separately from the strike count
+    together with the reason it was shown for.
     """
 
-    _BLACK_AND_WHITE = re.compile(r"BLACK\s+AND\s+WHITE\s+FLAG", re.IGNORECASE)
+    _REASON = re.compile(
+        r"BLACK\s+AND\s+WHITE\s+FLAG\s+FOR\s+CAR\s*0*(\d+)\s*(?:\([^)]*\))?\s*[-–:]?\s*(.*)",
+        re.IGNORECASE,
+    )
+    _TRAILING_STAMP = re.compile(r"\s*\d{1,2}:\d{2}:\d{2}\s*$")
+
+    def __init__(self, ledger: dict[int, DriverViolations]) -> None:
+        self._ledger = ledger
+
+    def _read_black_and_white(self, row: RaceControl) -> tuple[int | None, str] | None:
+        match = self._REASON.search(row.message or "")
+        if match is None:
+            return None
+        reason = self._TRAILING_STAMP.sub("", match.group(2)).strip(" -–:")
+        return row.lap_number, reason
+
+    def apply(self, row: RaceControl) -> None:
+        """Apply one message, recording the black-and-white flag it shows."""
+        flag = self._read_black_and_white(row)
+        if flag is None:
+            return
+        driver_number = _driver_number(row)
+        if driver_number is None:
+            return
+        violations = _violations_for(self._ledger, driver_number)
+        violations.black_and_white_flags.append(flag)
+
+
+class _TrackLimits:
+    """Read track-limits strikes out of race-control messages.
+
+    The feed does not publish a strike counter, so a strike is one deleted
+    lap, or a bare warning naming the car. Black-and-white flag messages
+    never count as a strike; ``_BlackAndWhite`` records them separately.
+    """
+
     _TRACK_LIMITS = re.compile(r"TRACK\s+LIMITS", re.IGNORECASE)
     _DELETED = re.compile(r"\bDELETED\b", re.IGNORECASE)
     _INCIDENT = re.compile(r"\bINCIDENT\b", re.IGNORECASE)
@@ -86,39 +132,27 @@ class _TrackLimits:
 
     def _read_warning(self, row: RaceControl) -> int | None:
         message = row.message or ""
+        lap = row.lap_number
         if not self._TRACK_LIMITS.search(message):
+            return None
+        if _BLACK_AND_WHITE.search(message):
             return None
         if self._INCIDENT.search(message) or self._PENALTY.search(message):
             return None
-        if self._BLACK_AND_WHITE.search(message):
-            return _FINAL_TRACK_LIMITS_WARNING
         if self._DELETED.search(message) or _CAR_NUMBER.search(message):
-            return 1
+            return lap
         return None
 
-    def _driver_number(self, row: RaceControl) -> int | None:
-        match = _CAR_NUMBER.search(row.message or "")
-        if match is not None:
-            return int(match.group(1))
-        return row.driver_number
-
-    def apply(self, row: RaceControl) -> bool:
-        """Apply one message, returning whether it was a track-limits warning."""
-        warning = self._read_warning(row)
-        if warning is None:
-            return False
-        driver_number = self._driver_number(row)
+    def apply(self, row: RaceControl) -> None:
+        """Apply one message, recording the track-limits strike it describes."""
+        warning_lap = self._read_warning(row)
+        if warning_lap is None:
+            return
+        driver_number = _driver_number(row)
         if driver_number is None:
-            return True
+            return
         violations = _violations_for(self._ledger, driver_number)
-        if warning >= _FINAL_TRACK_LIMITS_WARNING:
-            violations.track_limits_warnings = _FINAL_TRACK_LIMITS_WARNING
-            return True
-        violations.track_limits_warnings = min(
-            violations.track_limits_warnings + warning,
-            _FINAL_TRACK_LIMITS_WARNING,
-        )
-        return True
+        violations.track_limits_warning_laps.append(warning_lap)
 
 
 class _Investigations:
@@ -177,8 +211,8 @@ class _Investigations:
             if reason is None:
                 violations.active_investigations.clear()
                 continue
-            if reason not in violations.active_investigations:
-                violations.active_investigations.append(reason)
+            if reason not in [i[1] for i in violations.active_investigations]:
+                violations.active_investigations.append((row.lap_number, reason))
 
 
 class _Penalties:
@@ -202,12 +236,6 @@ class _Penalties:
 
     def __init__(self, ledger: dict[int, DriverViolations]) -> None:
         self._ledger = ledger
-
-    def _driver_number(self, row: RaceControl) -> int | None:
-        match = _CAR_NUMBER.search(row.message or "")
-        if match is not None:
-            return int(match.group(1))
-        return row.driver_number
 
     def _read_penalty(self, row: RaceControl) -> tuple[PenaltyKind, int | None, int | None] | None:
         message = row.message or ""
@@ -248,11 +276,11 @@ class _Penalties:
     def apply(self, row: RaceControl) -> None:
         """Apply one message, handing out or settling a penalty as it describes."""
         message = row.message or ""
-        penalty = self._read_penalty(row)
-        if penalty is None:
+        read = self._read_penalty(row)
+        if read is None:
             return
-        penalty_kind, seconds, places = penalty
-        driver_number = self._driver_number(row)
+        penalty_kind, seconds, places = read
+        driver_number = _driver_number(row)
         if driver_number is None:
             return
         if self._SERVED.search(message):
@@ -264,6 +292,7 @@ class _Penalties:
         violations.penalties.append(
             PenaltyRecord(
                 driver_number=driver_number,
+                lap=row.lap_number,
                 kind=penalty_kind,
                 seconds=seconds,
                 places=places,
@@ -273,11 +302,12 @@ class _Penalties:
 
 
 class PenaltyLedger:
-    """Track each driver's track-limit warnings, investigations, and penalties."""
+    """Track each driver's strikes, flags, investigations, and penalties."""
 
     def __init__(self) -> None:
         self.ledger: dict[int, DriverViolations] = {}
         self._track_limits = _TrackLimits(self.ledger)
+        self._black_and_white = _BlackAndWhite(self.ledger)
         self._investigations = _Investigations(self.ledger)
         self._penalties = _Penalties(self.ledger)
 
@@ -302,7 +332,7 @@ class PenaltyLedger:
 
     def apply_race_control(self, row: RaceControl) -> None:
         """Apply one race-control message to the ledger."""
-        if self._track_limits.apply(row):
-            return
+        self._track_limits.apply(row)
+        self._black_and_white.apply(row)
         self._investigations.apply(row)
         self._penalties.apply(row)
