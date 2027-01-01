@@ -50,9 +50,7 @@ def _race_control(date: str, message: str, *, lap_number: int | None = 1) -> Rac
     )
 
 
-def _apply(
-    state: RaceState, date: str, message: str, *, lap_number: int | None = 1
-) -> None:
+def _apply(state: RaceState, date: str, message: str, *, lap_number: int | None = 1) -> None:
     state.apply("race_control", asdict(_race_control(date, message, lap_number=lap_number)))
 
 

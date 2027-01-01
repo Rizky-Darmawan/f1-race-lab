@@ -735,9 +735,7 @@ def test_a_stop_and_go_penalty_is_handed_to_that_driver() -> None:
         )
     )
     assert ledger.get(23).penalties == [
-        PenaltyRecord(
-            driver_number=23, lap=4, kind=PenaltyKind.STOP_AND_GO, seconds=10
-        ),
+        PenaltyRecord(driver_number=23, lap=4, kind=PenaltyKind.STOP_AND_GO, seconds=10),
     ]
 
 

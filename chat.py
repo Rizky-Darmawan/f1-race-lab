@@ -17,7 +17,7 @@ def main() -> None:
     while True:
         try:
             user_message = input("You: ").strip()
-        except (EOFError, KeyboardInterrupt):
+        except EOFError, KeyboardInterrupt:
             print()
             break
         if not user_message:
