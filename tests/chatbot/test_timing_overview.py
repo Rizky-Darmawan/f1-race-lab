@@ -1,6 +1,6 @@
 """Tests for the timing overview LLM tool."""
 
-from src.chatbot.tool.timing_overview import get_timing_overview
+from src.chatbot.timing_overview import get_timing_overview
 from src.historical.interval import Interval
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace

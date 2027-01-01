@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.chatbot.tool.battle_outlook import get_battle_outlook
+from src.chatbot.battle_outlook import get_battle_outlook
 from src.historical.lap import Lap
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace

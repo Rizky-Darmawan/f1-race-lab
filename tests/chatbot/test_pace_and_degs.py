@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.chatbot.tool.pace_and_degs import get_lap_pace_and_degradation
+from src.chatbot.pace_and_degs import get_lap_pace_and_degradation
 from src.historical.lap import Lap
 from src.historical.stint import Stint
 from src.race_state.driver_registry import DriverRegistry, DriverRow

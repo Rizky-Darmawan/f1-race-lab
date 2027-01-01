@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.chatbot.tool.stint_overview import get_tire_and_stint_overview
+from src.chatbot.stint_overview import get_tire_and_stint_overview
 from src.historical.lap import Lap
 from src.historical.pit import Pit
 from src.historical.stint import Stint

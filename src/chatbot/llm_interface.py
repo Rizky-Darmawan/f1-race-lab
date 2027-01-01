@@ -12,17 +12,17 @@ from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
-from src.chatbot.tool.battle_outlook import get_battle_outlook as read_battle_outlook
-from src.chatbot.tool.pace_and_degs import (
+from src.chatbot.battle_outlook import get_battle_outlook as read_battle_outlook
+from src.chatbot.pace_and_degs import (
     get_lap_pace_and_degradation as read_pace_and_degradation,
 )
-from src.chatbot.tool.race_control_overview import (
+from src.chatbot.race_control_overview import (
     get_race_control_overview as read_race_control_overview,
 )
-from src.chatbot.tool.stint_overview import (
+from src.chatbot.stint_overview import (
     get_tire_and_stint_overview as read_stint_overview,
 )
-from src.chatbot.tool.timing_overview import get_timing_overview as read_timing_overview
+from src.chatbot.timing_overview import get_timing_overview as read_timing_overview
 from src.race_state.driver_registry import DriverRow
 from src.race_state.race_state import RaceState
 

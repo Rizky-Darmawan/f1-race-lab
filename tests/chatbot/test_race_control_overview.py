@@ -3,7 +3,7 @@
 from dataclasses import asdict
 from datetime import UTC, datetime
 
-from src.chatbot.tool.race_control_overview import get_race_control_overview
+from src.chatbot.race_control_overview import get_race_control_overview
 from src.historical.race_control import RaceControl
 from src.race_state.driver_registry import DriverRegistry, DriverRow
 from src.race_state.lap_pace import LapPace
