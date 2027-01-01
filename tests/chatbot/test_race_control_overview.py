@@ -87,7 +87,7 @@ def test_a_black_and_white_flag_is_reported_as_a_flag_entry() -> None:
     _apply(
         state,
         "2026-03-29T06:05:00+00:00",
-        "BLACK AND WHITE FLAG FOR CAR 44 (HAM) - TRACK LIMITS",
+        "LAP 3 BLACK AND WHITE FLAG FOR CAR 44 (HAM) - TRACK LIMITS",
         lap_number=3,
     )
     result = get_race_control_overview(state, 44)
@@ -101,10 +101,10 @@ def test_active_investigations_are_reported_for_the_driver() -> None:
     _apply(
         state,
         "2026-03-29T06:05:00+00:00",
-        "TURN 3 INCIDENT INVOLVING CARS 44 (HAM) AND 16 (LEC) NOTED - CAUSING A COLLISION",
+        "LAP 4 TURN 3 INCIDENT INVOLVING CARS 44 (HAM) AND 16 (LEC) NOTED - CAUSING A COLLISION",
     )
     result = get_race_control_overview(state, 44)
-    assert result["active_investigations"] == [{"lap": 1, "reason": "CAUSING A COLLISION"}]
+    assert result["active_investigations"] == [{"lap": 4, "reason": "CAUSING A COLLISION"}]
 
 
 def test_penalties_are_split_into_served_and_pending() -> None:
@@ -113,12 +113,12 @@ def test_penalties_are_split_into_served_and_pending() -> None:
     _apply(
         state,
         "2026-03-29T06:05:00+00:00",
-        "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+        "FIA STEWARDS: LAP 5 - 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
     )
     _apply(
         state,
         "2026-03-29T06:06:00+00:00",
-        "FIA STEWARDS: DRIVE THROUGH PENALTY FOR CAR 44 (HAM) - SPEEDING IN THE PIT LANE",
+        "FIA STEWARDS: LAP 9 - DRIVE THROUGH PENALTY FOR CAR 44 (HAM) - SPEEDING IN THE PIT LANE",
     )
     _apply(
         state,
@@ -128,8 +128,8 @@ def test_penalties_are_split_into_served_and_pending() -> None:
     )
     result = get_race_control_overview(state, 44)
     assert result["served_and_pending_penalties"] == {
-        "served": [{"lap": 1, "kind": "TIME", "seconds": 5, "places": None}],
-        "pending": [{"lap": 1, "kind": "DRIVE_THROUGH", "seconds": None, "places": None}],
+        "served": [{"lap": 5, "kind": "TIME", "seconds": 5, "places": None}],
+        "pending": [{"lap": 9, "kind": "DRIVE_THROUGH", "seconds": None, "places": None}],
     }
 
 
@@ -205,12 +205,12 @@ def test_the_grid_summary_lists_active_stewards_in_race_order() -> None:
     _apply(
         state,
         "2026-03-29T06:05:00+00:00",
-        "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+        "FIA STEWARDS: LAP 6 - 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
     )
     _apply(
         state,
         "2026-03-29T06:06:00+00:00",
-        "TURN 3 INCIDENT INVOLVING CAR 1 (VER) NOTED - CAUSING A COLLISION",
+        "LAP 2 TURN 3 INCIDENT INVOLVING CAR 1 (VER) NOTED - CAUSING A COLLISION",
     )
     _apply(
         state,
@@ -234,9 +234,9 @@ def test_the_grid_summary_lists_active_stewards_in_race_order() -> None:
     assert summary[0]["position"] == 1
     assert summary[0]["served_and_pending_penalties"] == {
         "served": [],
-        "pending": [{"lap": 1, "kind": "TIME", "seconds": 5, "places": None}],
+        "pending": [{"lap": 6, "kind": "TIME", "seconds": 5, "places": None}],
     }
-    assert summary[1]["active_investigations"] == [{"lap": 1, "reason": "CAUSING A COLLISION"}]
+    assert summary[1]["active_investigations"] == [{"lap": 2, "reason": "CAUSING A COLLISION"}]
     assert summary[2]["track_limits_warnings"] == {"laps": [1], "count": 1, "limit": 3}
     assert summary[2]["position"] == 0
 
@@ -372,7 +372,7 @@ def test_investigation_category_narrows_sections_and_feed() -> None:
     _apply(
         state,
         "2026-03-29T06:05:00+00:00",
-        "TURN 3 INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION",
+        "LAP 4 TURN 3 INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION",
     )
     _apply(
         state,
@@ -380,7 +380,7 @@ def test_investigation_category_narrows_sections_and_feed() -> None:
         "CAR 44 (HAM) LAP DELETED - TRACK LIMITS AT TURN 13 LAP 1 14:15:19",
     )
     result = get_race_control_overview(state, 44, "Investigation")
-    assert result["active_investigations"] == [{"lap": 1, "reason": "CAUSING A COLLISION"}]
+    assert result["active_investigations"] == [{"lap": 4, "reason": "CAUSING A COLLISION"}]
     assert result["track_limits_warnings"] is None
     assert result["served_and_pending_penalties"] is None
     assert len(result["feed"]) == 1
@@ -406,7 +406,7 @@ def test_penalty_category_narrows_sections_and_feed() -> None:
     assert result["active_investigations"] is None
     assert result["served_and_pending_penalties"] == {
         "served": [],
-        "pending": [{"lap": 1, "kind": "TIME", "seconds": 5, "places": None}],
+        "pending": [{"lap": None, "kind": "TIME", "seconds": 5, "places": None}],
     }
     assert len(result["feed"]) == 1
     assert "PENALTY" in str(result["feed"][0]["message"])
@@ -436,7 +436,7 @@ def test_black_and_white_flag_category_narrows_sections_and_feed() -> None:
     _apply(
         state,
         "2026-03-29T06:05:00+00:00",
-        "BLACK AND WHITE FLAG FOR CAR 44 (HAM) - TRACK LIMITS",
+        "LAP 3 BLACK AND WHITE FLAG FOR CAR 44 (HAM) - TRACK LIMITS",
         lap_number=3,
     )
     _apply(
@@ -464,4 +464,4 @@ def test_the_grid_summary_includes_a_driver_with_only_a_black_and_white_flag() -
     )
     summary = get_race_control_overview(state)["grid_steward_summary"]
     assert [row["driver_number"] for row in summary] == [44]
-    assert summary[0]["black_and_white_flag"] == [{"lap": 3, "reason": "TRACK LIMITS"}]
+    assert summary[0]["black_and_white_flag"] == [{"lap": None, "reason": "TRACK LIMITS"}]
