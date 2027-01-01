@@ -130,29 +130,25 @@ class _TrackLimits:
     def __init__(self, ledger: dict[int, DriverViolations]) -> None:
         self._ledger = ledger
 
-    def _read_warning(self, row: RaceControl) -> int | None:
+    def _is_warning(self, row: RaceControl) -> bool:
         message = row.message or ""
-        lap = row.lap_number
         if not self._TRACK_LIMITS.search(message):
-            return None
+            return False
         if _BLACK_AND_WHITE.search(message):
-            return None
+            return False
         if self._INCIDENT.search(message) or self._PENALTY.search(message):
-            return None
-        if self._DELETED.search(message) or _CAR_NUMBER.search(message):
-            return lap
-        return None
+            return False
+        return bool(self._DELETED.search(message) or _CAR_NUMBER.search(message))
 
     def apply(self, row: RaceControl) -> None:
         """Apply one message, recording the track-limits strike it describes."""
-        warning_lap = self._read_warning(row)
-        if warning_lap is None:
+        if not self._is_warning(row):
             return
         driver_number = _driver_number(row)
         if driver_number is None:
             return
         violations = _violations_for(self._ledger, driver_number)
-        violations.track_limits_warning_laps.append(warning_lap)
+        violations.track_limits_warning_laps.append(row.lap_number)
 
 
 class _Investigations:

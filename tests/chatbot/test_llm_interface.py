@@ -192,7 +192,7 @@ def test_tool_wrappers_hide_race_state_and_forward_arguments() -> None:
 
     control_payload = json.loads(control.invoke({"driver_number": 44}))
     assert control_payload["full_name"] == "Lewis Hamilton"
-    assert control_payload["track_limits_warnings"] == {"count": 0, "limit": 3}
+    assert control_payload["track_limits_warnings"] == {"laps": [], "count": 0, "limit": 3}
     assert control_payload["feed"] == []
 
     global_payload = json.loads(control.invoke({}))
