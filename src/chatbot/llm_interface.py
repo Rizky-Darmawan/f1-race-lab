@@ -16,6 +16,9 @@ from src.chatbot.tool.battle_outlook import get_battle_outlook as read_battle_ou
 from src.chatbot.tool.pace_and_degs import (
     get_lap_pace_and_degradation as read_pace_and_degradation,
 )
+from src.chatbot.tool.race_control_overview import (
+    get_race_control_overview as read_race_control_overview,
+)
 from src.chatbot.tool.stint_overview import (
     get_tire_and_stint_overview as read_stint_overview,
 )
@@ -40,6 +43,10 @@ Use get_timing_overview for race order, driver names, driver numbers, intervals,
 and gaps. Use get_battle_outlook for catch-up questions such as whether one driver
 can close on another. Comment from the current gap, the last few laps of pace, and
 laps remaining. Do not invent a catch percentage.
+
+Use get_race_control_overview for track-limit strikes, black-and-white flags,
+steward investigations, penalties, and yellow or safety-car periods. Pass a
+driver number for one car, or leave it out for the global flag picture.
 
 When the answer compares drivers, laps, stints, or lists several values, put that
 data in a plain-text table. Add a short commentary line before or after the table.
@@ -193,11 +200,42 @@ def build_race_tools(race_state: RaceState) -> list[BaseTool]:
         """
         return json.dumps(read_battle_outlook(race_state, driver_numbers, last_n_laps))
 
+    @tool
+    def get_race_control_overview(
+        driver_number: int | None = None,
+        category: str | None = None,
+        last_n_events: int = 10,
+    ) -> str:
+        """Report track-limit strikes, black-and-white flags, investigations, penalties, and flags.
+
+        Reads the penalty ledger, race-control feed, and session flag clock from
+        live race state. A driver number returns that car's violations and the
+        messages naming it. No driver number returns the global flag picture,
+        safety-car and caution periods, and the grid-wide steward summary.
+
+        Args:
+            driver_number: The car to report on. ``None`` returns the global view.
+            category: Optional category filter: ``TrackLimits``, ``Investigation``,
+                ``Penalty``, ``Flag`` or ``BlackWhiteFlag``. It narrows the returned sections
+                and the feed; ``None`` keeps every category.
+            last_n_events: How many of the newest feed messages to keep.
+                Defaults to 10.
+
+        Returns:
+            JSON with the requested sections and a chronological ``feed`` of
+            race-control messages, oldest first. Invalid inputs return an
+            ``error`` field instead of raising.
+        """
+        return json.dumps(
+            read_race_control_overview(race_state, driver_number, category, last_n_events)
+        )
+
     return [
         get_tire_and_stint_overview,
         get_lap_pace_and_degradation,
         get_timing_overview,
         get_battle_outlook,
+        get_race_control_overview,
     ]
 
 

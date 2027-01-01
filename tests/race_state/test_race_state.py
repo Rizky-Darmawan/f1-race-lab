@@ -327,7 +327,7 @@ def test_apply_race_control_fills_the_violation_ledger_and_the_feed() -> None:
     )
     assert state.penalties.get(44) == DriverViolations(
         driver_number=44,
-        active_investigations=["CAUSING A COLLISION"],
+        active_investigations=[(5, "CAUSING A COLLISION")],
     )
     assert [event.message for event in state.race_control.recent_events] == [
         "INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION"
@@ -365,7 +365,7 @@ def test_create_seeds_the_violation_ledger_and_the_feed(monkeypatch) -> None:
     state = RaceState.create(11253, START)
     assert state.penalties.get(44) == DriverViolations(
         driver_number=44,
-        active_investigations=["CAUSING A COLLISION"],
+        active_investigations=[(8, "CAUSING A COLLISION")],
     )
     assert [event.message for event in state.race_control.recent_events] == [
         "INCIDENT INVOLVING CAR 44 (HAM) NOTED - CAUSING A COLLISION"

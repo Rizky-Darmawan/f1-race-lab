@@ -8,6 +8,7 @@ _EXIT_COMMANDS = frozenset({"exit", "quit"})
 
 
 def main() -> None:
+    """Build the race state, then answer race questions until the user quits."""
     print("Building race state...")
     race_state = RaceState.create(SESSION_KEY, START)
     assistant = LlmInterface(race_state)
