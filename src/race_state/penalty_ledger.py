@@ -23,6 +23,7 @@ class PenaltyKind(StrEnum):
 
 
 _CAR_NUMBER = re.compile(r"\bCAR\s*0*(\d+)\b", re.IGNORECASE)
+_LAP_NUMBER = re.compile(r"\bLAP\s+(\d+)\b", re.IGNORECASE)
 _BLACK_AND_WHITE = re.compile(r"BLACK\s+AND\s+WHITE\s+FLAG", re.IGNORECASE)
 _CARS_REFERENCE = re.compile(
     r"\bCARS?\s+((?:\d+\s*(?:\([^)]*\))?)(?:\s*(?:,|AND)\s*\d+\s*(?:\([^)]*\))?)*)",
@@ -78,6 +79,12 @@ def _driver_number(row: RaceControl) -> int | None:
     return row.driver_number
 
 
+def _parse_lap_number(message: str | None) -> int | None:
+    """Read the violation lap from the message, not the announcement's row lap."""
+    match = _LAP_NUMBER.search(message or "")
+    return int(match.group(1)) if match is not None else None
+
+
 class _BlackAndWhite:
     """Read black-and-white flag messages out of race-control messages.
 
@@ -100,7 +107,7 @@ class _BlackAndWhite:
         if match is None:
             return None
         reason = self._TRAILING_STAMP.sub("", match.group(2)).strip(" -–:")
-        return row.lap_number, reason
+        return _parse_lap_number(row.message), reason
 
     def apply(self, row: RaceControl) -> None:
         """Apply one message, recording the black-and-white flag it shows."""
@@ -148,7 +155,7 @@ class _TrackLimits:
         if driver_number is None:
             return
         violations = _violations_for(self._ledger, driver_number)
-        violations.track_limits_warning_laps.append(row.lap_number)
+        violations.track_limits_warning_laps.append(_parse_lap_number(row.message))
 
 
 class _Investigations:
@@ -208,7 +215,7 @@ class _Investigations:
                 violations.active_investigations.clear()
                 continue
             if reason not in [i[1] for i in violations.active_investigations]:
-                violations.active_investigations.append((row.lap_number, reason))
+                violations.active_investigations.append((_parse_lap_number(row.message), reason))
 
 
 class _Penalties:
@@ -288,7 +295,7 @@ class _Penalties:
         violations.penalties.append(
             PenaltyRecord(
                 driver_number=driver_number,
-                lap=row.lap_number,
+                lap=_parse_lap_number(row.message),
                 kind=penalty_kind,
                 seconds=seconds,
                 places=places,

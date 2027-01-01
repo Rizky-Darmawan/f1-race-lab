@@ -8,6 +8,7 @@ from src.race_state.penalty_ledger import (
     PenaltyKind,
     PenaltyLedger,
     PenaltyRecord,
+    _parse_lap_number,
 )
 
 START = datetime(2026, 3, 29, 6, 0, 0, tzinfo=UTC)
@@ -35,6 +36,20 @@ def _race_control(
     )
 
 
+def test_the_violation_lap_is_parsed_from_the_message() -> None:
+    """The violation lap is read from LAP followed by a number, regardless of case."""
+    assert _parse_lap_number("CAR 4 (NOR) LAP DELETED - TRACK LIMITS AT TURN 4 LAP 3") == 3
+    assert _parse_lap_number("lap 12 turn 3 incident noted") == 12
+
+
+def test_the_violation_lap_is_unknown_without_a_number_in_the_message() -> None:
+    """LAP DELETED and NEXT LAP do not identify a numeric violation lap."""
+    assert (
+        _parse_lap_number("CAR 44 (HAM) TIME DELETED - TRACK LIMITS AT TURN 10 (NEXT LAP)") is None
+    )
+    assert _parse_lap_number(None) is None
+
+
 def test_each_track_limits_deletion_counts_as_a_warning() -> None:
     """Every deleted lap for track limits adds one strike lap for that car."""
     ledger = PenaltyLedger()
@@ -55,6 +70,22 @@ def test_each_track_limits_deletion_counts_as_a_warning() -> None:
     assert ledger.get(18) == DriverViolations(
         driver_number=18,
         track_limits_warning_laps=[1, 11],
+    )
+
+
+def test_a_strike_uses_the_message_lap_instead_of_the_announcement_lap() -> None:
+    """The row records when the deletion was announced, not the deleted lap."""
+    ledger = PenaltyLedger()
+    ledger.apply_race_control(
+        _race_control(
+            "2026-03-29T06:05:00+00:00",
+            "CAR 4 (NOR) TIME 1:39.777 DELETED - TRACK LIMITS AT TURN 4 LAP 3 18:07:34",
+            lap_number=4,
+        )
+    )
+    assert ledger.get(4) == DriverViolations(
+        driver_number=4,
+        track_limits_warning_laps=[3],
     )
 
 
@@ -91,13 +122,13 @@ def test_a_bare_track_limits_message_counts_as_a_warning() -> None:
 
 
 def test_a_strike_without_a_lap_number_is_still_counted() -> None:
-    """A strike message whose row carries no lap is kept with no lap."""
+    """A strike message with no numeric lap is kept with no lap, not the row's lap."""
     ledger = PenaltyLedger()
     ledger.apply_race_control(
         _race_control(
             "2026-03-29T06:05:00+00:00",
             "CAR 18 (STR) LAP DELETED - TRACK LIMITS AT TURN 13",
-            lap_number=None,
+            lap_number=8,
         )
     )
     assert ledger.get(18) == DriverViolations(
@@ -112,8 +143,8 @@ def test_a_black_and_white_flag_is_not_a_strike() -> None:
     ledger.apply_race_control(
         _race_control(
             "2026-03-29T06:05:00+00:00",
-            "BLACK AND WHITE FLAG FOR CAR 27 (HUL) - TRACK LIMITS",
-            lap_number=3,
+            "LAP 3 BLACK AND WHITE FLAG FOR CAR 27 (HUL) - TRACK LIMITS",
+            lap_number=8,
         )
     )
     assert ledger.get(27) == DriverViolations(
@@ -134,7 +165,7 @@ def test_a_black_and_white_flag_for_another_reason_is_still_a_flag() -> None:
     )
     assert ledger.get(41) == DriverViolations(
         driver_number=41,
-        black_and_white_flags=[(2, "MOVING UNDER BRAKING")],
+        black_and_white_flags=[(None, "MOVING UNDER BRAKING")],
     )
 
 
@@ -150,7 +181,7 @@ def test_a_black_and_white_flag_strips_the_trailing_timestamp() -> None:
     )
     assert ledger.get(27) == DriverViolations(
         driver_number=27,
-        black_and_white_flags=[(3, "TRACK LIMITS")],
+        black_and_white_flags=[(None, "TRACK LIMITS")],
     )
 
 
@@ -166,7 +197,7 @@ def test_a_black_and_white_flag_without_a_reason_keeps_an_empty_reason() -> None
     )
     assert ledger.get(10) == DriverViolations(
         driver_number=10,
-        black_and_white_flags=[(2, "")],
+        black_and_white_flags=[(None, "")],
     )
 
 
@@ -203,7 +234,7 @@ def test_a_black_and_white_flag_does_not_add_a_strike() -> None:
     assert ledger.get(27) == DriverViolations(
         driver_number=27,
         track_limits_warning_laps=[11],
-        black_and_white_flags=[(13, "TRACK LIMITS")],
+        black_and_white_flags=[(None, "TRACK LIMITS")],
     )
 
 
@@ -219,7 +250,7 @@ def test_an_incident_about_track_limits_is_not_a_warning() -> None:
     )
     assert ledger.get(27) == DriverViolations(
         driver_number=27,
-        active_investigations=[(4, "MULTIPLE TRACK LIMITS")],
+        active_investigations=[(None, "MULTIPLE TRACK LIMITS")],
     )
 
 
@@ -372,8 +403,8 @@ def test_a_noted_incident_becomes_an_active_investigation() -> None:
     ledger.apply_race_control(
         _race_control(
             "2026-03-29T06:05:00+00:00",
-            "INCIDENT INVOLVING CAR 46 (OLA) NOTED - WRONG RACING NUMBER",
-            lap_number=4,
+            "LAP 4 INCIDENT INVOLVING CAR 46 (OLA) NOTED - WRONG RACING NUMBER",
+            lap_number=9,
         )
     )
     assert ledger.get(46) == DriverViolations(
@@ -408,11 +439,11 @@ def test_an_incident_naming_two_cars_is_held_for_both() -> None:
     )
     assert ledger.get(12) == DriverViolations(
         driver_number=12,
-        active_investigations=[(3, "CAUSING A COLLISION")],
+        active_investigations=[(None, "CAUSING A COLLISION")],
     )
     assert ledger.get(1) == DriverViolations(
         driver_number=1,
-        active_investigations=[(3, "CAUSING A COLLISION")],
+        active_investigations=[(None, "CAUSING A COLLISION")],
     )
 
 
@@ -429,7 +460,7 @@ def test_an_incident_under_investigation_is_held_open() -> None:
     )
     assert ledger.get(31) == DriverViolations(
         driver_number=31,
-        active_investigations=[(5, "INACCURATE GRID POSITION")],
+        active_investigations=[(None, "INACCURATE GRID POSITION")],
     )
 
 
@@ -453,12 +484,12 @@ def test_the_same_incident_noted_twice_is_only_held_once() -> None:
     )
     assert ledger.get(12) == DriverViolations(
         driver_number=12,
-        active_investigations=[(3, "CAUSING A COLLISION")],
+        active_investigations=[(None, "CAUSING A COLLISION")],
     )
 
 
 def test_different_incidents_for_one_driver_are_both_held() -> None:
-    """Two separate incidents leave two active investigations, in lap order."""
+    """Two separate incidents leave two active investigations, in message order."""
     ledger = PenaltyLedger()
     ledger.apply_race_control(
         _race_control(
@@ -477,8 +508,8 @@ def test_different_incidents_for_one_driver_are_both_held() -> None:
     assert ledger.get(22) == DriverViolations(
         driver_number=22,
         active_investigations=[
-            (2, "CAUSING A COLLISION"),
-            (9, "FORCING ANOTHER DRIVER OFF THE TRACK"),
+            (None, "CAUSING A COLLISION"),
+            (None, "FORCING ANOTHER DRIVER OFF THE TRACK"),
         ],
     )
 
@@ -548,7 +579,7 @@ def test_a_resolution_only_clears_the_cars_it_names() -> None:
     assert ledger.get(43) == DriverViolations(driver_number=43)
     assert ledger.get(87) == DriverViolations(
         driver_number=87,
-        active_investigations=[(3, "CAUSING A COLLISION")],
+        active_investigations=[(None, "CAUSING A COLLISION")],
     )
 
 
@@ -579,7 +610,7 @@ def test_an_incident_naming_three_cars_is_held_for_all_of_them() -> None:
     for number in (31, 77, 20):
         assert ledger.get(number) == DriverViolations(
             driver_number=number,
-            active_investigations=[(1, "OVERTAKING UNDER SAFETY CAR")],
+            active_investigations=[(None, "OVERTAKING UNDER SAFETY CAR")],
         )
 
 
@@ -595,11 +626,11 @@ def test_an_incident_naming_cars_without_acronyms_is_held_for_all_of_them() -> N
     )
     assert ledger.get(243) == DriverViolations(
         driver_number=243,
-        active_investigations=[(1, "CAUSING A COLLISION")],
+        active_investigations=[(None, "CAUSING A COLLISION")],
     )
     assert ledger.get(246) == DriverViolations(
         driver_number=246,
-        active_investigations=[(1, "CAUSING A COLLISION")],
+        active_investigations=[(None, "CAUSING A COLLISION")],
     )
 
 
@@ -616,7 +647,7 @@ def test_an_incident_after_the_sprint_keeps_only_the_reason() -> None:
     )
     assert ledger.get(10) == DriverViolations(
         driver_number=10,
-        active_investigations=[(6, "CAUSING A COLLISION")],
+        active_investigations=[(None, "CAUSING A COLLISION")],
     )
 
 
@@ -647,7 +678,7 @@ def test_one_resolution_leaves_a_later_incident_open() -> None:
     )
     assert ledger.get(4) == DriverViolations(
         driver_number=4,
-        active_investigations=[(10, "DRIVING UNNECESSARILY SLOWLY")],
+        active_investigations=[(None, "DRIVING UNNECESSARILY SLOWLY")],
     )
 
 
@@ -687,7 +718,7 @@ def test_an_investigation_still_open_at_start_is_kept() -> None:
     )
     assert ledger.get(10) == DriverViolations(
         driver_number=10,
-        active_investigations=[(8, "CAUSING A COLLISION")],
+        active_investigations=[(None, "CAUSING A COLLISION")],
     )
 
 
@@ -697,8 +728,8 @@ def test_a_time_penalty_is_handed_to_that_driver() -> None:
     ledger.apply_race_control(
         _race_control(
             "2026-03-29T06:05:00+00:00",
-            "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
-            lap_number=5,
+            "FIA STEWARDS: LAP 5 - 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+            lap_number=9,
         )
     )
     assert ledger.get(44) == DriverViolations(
@@ -720,7 +751,7 @@ def test_a_ten_second_time_penalty_records_its_seconds() -> None:
         )
     )
     assert ledger.get(22).penalties == [
-        PenaltyRecord(driver_number=22, lap=7, kind=PenaltyKind.TIME, seconds=10),
+        PenaltyRecord(driver_number=22, lap=None, kind=PenaltyKind.TIME, seconds=10),
     ]
 
 
@@ -735,7 +766,7 @@ def test_a_stop_and_go_penalty_is_handed_to_that_driver() -> None:
         )
     )
     assert ledger.get(23).penalties == [
-        PenaltyRecord(driver_number=23, lap=4, kind=PenaltyKind.STOP_AND_GO, seconds=10),
+        PenaltyRecord(driver_number=23, lap=None, kind=PenaltyKind.STOP_AND_GO, seconds=10),
     ]
 
 
@@ -750,7 +781,7 @@ def test_a_stop_and_go_penalty_without_seconds_is_handed_to_that_driver() -> Non
         )
     )
     assert ledger.get(43).penalties == [
-        PenaltyRecord(driver_number=43, lap=2, kind=PenaltyKind.STOP_AND_GO),
+        PenaltyRecord(driver_number=43, lap=None, kind=PenaltyKind.STOP_AND_GO),
     ]
 
 
@@ -765,7 +796,7 @@ def test_a_drive_through_penalty_is_handed_to_that_driver() -> None:
         )
     )
     assert ledger.get(44).penalties == [
-        PenaltyRecord(driver_number=44, lap=9, kind=PenaltyKind.DRIVE_THROUGH),
+        PenaltyRecord(driver_number=44, lap=None, kind=PenaltyKind.DRIVE_THROUGH),
     ]
 
 
@@ -780,18 +811,18 @@ def test_a_grid_position_penalty_records_its_places() -> None:
         )
     )
     assert ledger.get(10).penalties == [
-        PenaltyRecord(driver_number=10, lap=3, kind=PenaltyKind.GRID_POSITION, places=3),
+        PenaltyRecord(driver_number=10, lap=None, kind=PenaltyKind.GRID_POSITION, places=3),
     ]
 
 
 def test_a_served_penalty_is_marked_as_served() -> None:
-    """A penalty served message settles the penalty it repeats."""
+    """A penalty served message settles the penalty without changing its violation lap."""
     ledger = PenaltyLedger()
     ledger.apply_race_control(
         _race_control(
             "2026-03-29T06:05:00+00:00",
-            "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
-            lap_number=5,
+            "FIA STEWARDS: LAP 5 - 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
+            lap_number=9,
         )
     )
     ledger.apply_race_control(
@@ -833,8 +864,10 @@ def test_a_served_penalty_leaves_other_penalties_pending() -> None:
         )
     )
     assert ledger.get(44).penalties == [
-        PenaltyRecord(driver_number=44, lap=5, kind=PenaltyKind.TIME, seconds=5, is_served=True),
-        PenaltyRecord(driver_number=44, lap=6, kind=PenaltyKind.TIME, seconds=10, is_served=False),
+        PenaltyRecord(driver_number=44, lap=None, kind=PenaltyKind.TIME, seconds=5, is_served=True),
+        PenaltyRecord(
+            driver_number=44, lap=None, kind=PenaltyKind.TIME, seconds=10, is_served=False
+        ),
     ]
 
 
@@ -913,5 +946,5 @@ def test_a_penalty_replayed_from_history_is_recorded_as_served() -> None:
         START,
     )
     assert ledger.get(44).penalties == [
-        PenaltyRecord(driver_number=44, lap=12, kind=PenaltyKind.TIME, seconds=5, is_served=True),
+        PenaltyRecord(driver_number=44, lap=None, kind=PenaltyKind.TIME, seconds=5, is_served=True),
     ]
